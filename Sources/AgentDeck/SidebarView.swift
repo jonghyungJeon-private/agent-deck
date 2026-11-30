@@ -143,6 +143,9 @@ struct SidebarView: View {
                 }
                 .contextMenu {
                     Button("이름 바꾸기…") { model.rename(pane: row.id) }
+                    if !row.dormant && (row.isClaude || row.isCodex) {
+                        Button("세션 다시 시작…") { model.restartSessions([row.id]) }
+                    }
                     Button("세션 닫기(셸·에이전트 종료)") { model.close(pane: row.id) }
                     Divider()
                     openMenu(row.cwd)

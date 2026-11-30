@@ -152,6 +152,8 @@ final class TabBarView: NSView, NSViewToolTipOwner {
     var onClose: ((Int) -> Void)?
     var onNew: (() -> Void)?
     var onRename: ((Int) -> Void)?
+    /// 오른쪽 클릭 "탭의 세션 모두 다시 시작…"
+    var onRestart: ((Int) -> Void)?
 
     private var tabs: [Tab] = []
     private var selected: Int?
@@ -779,12 +781,13 @@ final class TabBarView: NSView, NSViewToolTipOwner {
         endDrag(drag, window: event.locationInWindow)
     }
 
-    /// 오른쪽 클릭: 이름 바꾸기·탭 닫기
+    /// 오른쪽 클릭: 이름 바꾸기·세션 모두 다시 시작·탭 닫기
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         guard let index = tabIndex(at: point) else { return nil }
         let menu = NSMenu()
         menu.addItem(MenuAction(title: "이름 바꾸기…") { [weak self] in self?.onRename?(index) })
+        menu.addItem(MenuAction(title: "탭의 세션 모두 다시 시작…") { [weak self] in self?.onRestart?(index) })
         menu.addItem(MenuAction(title: "탭 닫기") { [weak self] in self?.onClose?(index) })
         return menu
     }

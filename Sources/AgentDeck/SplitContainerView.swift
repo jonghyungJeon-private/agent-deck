@@ -246,6 +246,9 @@ final class SplitContainerView: NSView {
     var onExtract: ((String) -> Void)?
     /// 미리보기 고정(제목 두 번 누르기·오른쪽 클릭 "고정")
     var onPin: ((String) -> Void)?
+    /// 제목 오른쪽 클릭의 "세션 다시 시작…"(살아 있는 claude·codex 화면에만 보인다)
+    var onRestart: ((String) -> Void)?
+    var canRestart: ((String) -> Bool)?
     private var titlePress: (pane: String, point: NSPoint)?
     private var titleDragging = false
 
@@ -281,6 +284,9 @@ final class SplitContainerView: NSView {
             menu.addItem(MenuAction(title: "고정 (임시 끝내기)") { [weak self] in self?.onPin?(pane) })
         }
         menu.addItem(MenuAction(title: "새 탭으로 꺼내기") { [weak self] in self?.onExtract?(pane) })
+        if canRestart?(pane) == true {
+            menu.addItem(MenuAction(title: "세션 다시 시작…") { [weak self] in self?.onRestart?(pane) })
+        }
         return menu
     }
 

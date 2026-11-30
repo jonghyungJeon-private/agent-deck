@@ -204,6 +204,14 @@ final class TermModel: ObservableObject {
     let orchestration = OrchestrationConnection()
     /// 되살린 시각(그 직후 잠깐은 세션 정보를 지키려고)
     private var revivedAt: [String: Date] = [:]
+    /// 세션 다시 시작(/exit → 같은 셸에서 이어 열기). 다시 시작하는 동안은 되살리기 정보의 세션을 지킨다.
+    private lazy var restarter = SessionRestarter(
+        input: { [weak self] id, bytes in self?.client.input(id, bytes) },
+        refresh: { [weak self] in self?.client.list() },
+        report: { [weak self] message in
+            self?.notice = message
+            if AgentDeckEnv.isOn("DEBUG") { print("restart-notice \(message)"); fflush(stdout) }
+        })
     /// 만들라고 보냈지만 아직 목록에 안 나타난 화면(그 사이 온 목록 때문에 배치에서 빠지지 않게)
     private var awaiting: [String: Date] = [:]
     /// 만들기를 보냈는데 이만큼 지나도 데몬 목록에 안 나타나면 실패로 본다(연결이 끊겼거나 데몬이 만들지 못함)
@@ -859,6 +867,7 @@ final class TermModel: ObservableObject {
     /// newRows = 진짜 줄(알림·배지·되살리기 정보), displayRows = 보이는 줄(시험용 덧씌움이 없으면 같다)
     private func show(_ newRows: [PaneRow], display displayRows: [PaneRow], _ newGroups: [FolderGroup], daemonPid: Int32, instance: String?) {
         realRows = newRows
+        restarter.update(newRows)
         if displayRows != rows {
             rows = displayRows
             host?.refreshTitles()
@@ -906,7 +915,8 @@ final class TermModel: ObservableObject {
             // 되살린 직후 claude 가 아직 안 떴으면(세션 기록 전) 원래 세션을 지우지 않는다
             if recipe.sessionId == nil, recipe.codexSessionId == nil, let old = next.recipes[row.id],
                old.sessionId != nil || old.codexSessionId != nil,
-               (row.isCodex && old.codexSessionId != nil) || revivedAt[row.id].map({ Date().timeIntervalSince($0) < 60 }) == true {
+               (row.isCodex && old.codexSessionId != nil) || revivedAt[row.id].map({ Date().timeIntervalSince($0) < 60 }) == true
+               || restarter.isRestarting(row.id) {
                 recipe.sessionId = old.sessionId
                 recipe.claudeArgs = old.claudeArgs
                 recipe.codexSessionId = old.codexSessionId
@@ -1610,6 +1620,65 @@ final class TermModel: ObservableObject {
         setWorkspace(next, render: true)
     }
 
+    /// 세션 다시 시작: 고른 화면의 claude·codex 를 /exit 로 끝내고 같은 셸에서 같은 대화를 같은 옵션으로 다시 연다
+    /// (켜 둔 세션은 새로 설치된 버전으로 저절로 바뀌지 않는다). 일하는 중·입력 대기 중인 세션은 건너뛴다.
+    /// - tabName: 탭 전체를 다시 시작할 때 그 탭 이름(묻는 글에 쓴다)
+    func restartSessions(_ ids: [String], tabName: String? = nil) {
+        let agents = ids.compactMap(row).filter { !$0.dormant && ($0.isClaude || $0.isCodex) }
+        var ready: [(row: PaneRow, command: String)] = []
+        var skipped: [String] = []
+        for row in agents {
+            switch SessionRestart.decide(SessionRestarter.candidate(row)) {
+            case .ready(let command): ready.append((row, command))
+            case .skip(let reason): skipped.append("\(row.title)(\(reason))")
+            }
+        }
+        let alert = NSAlert()
+        guard !ready.isEmpty else {
+            alert.messageText = agents.isEmpty ? "다시 시작할 claude·codex 세션이 없습니다." : "지금 다시 시작할 수 있는 세션이 없습니다."
+            alert.informativeText = skipped.isEmpty ? "" : "건너뜀: " + skipped.joined(separator: ", ") + "\n\n응답을 마치고 쉬는 세션만 다시 시작합니다."
+            alert.addButton(withTitle: "확인")
+            _ = AppAlert.run(alert)
+            return
+        }
+        if let tabName {
+            alert.messageText = "\(tabName) 탭의 세션 \(ready.count)개를 다시 시작할까요?"
+        } else {
+            alert.messageText = "\(ready[0].row.title) 세션을 다시 시작할까요?"
+        }
+        var info = "/exit로 끝낸 뒤 같은 셸에서 같은 대화를 같은 옵션으로 다시 엽니다. 새로 설치된 버전이 적용됩니다.\n입력창에 쓰다 만 글은 지워집니다."
+        if tabName != nil || ready.count > 1 { info += "\n\n다시 시작: " + ready.map(\.row.title).joined(separator: ", ") }
+        if !skipped.isEmpty { info += "\n건너뜀: " + skipped.joined(separator: ", ") }
+        alert.informativeText = info
+        alert.addButton(withTitle: "다시 시작")
+        alert.addButton(withTitle: "취소")
+        guard AppAlert.run(alert) == .alertFirstButtonReturn else { return }
+        restarter.start(ready)
+    }
+
+    /// 고른 세션 하나(메뉴 "세션 다시 시작…")
+    func restartFocused() {
+        if let id = focusedSessionId { restartSessions([id]) }
+    }
+
+    /// 탭의 세션 모두(탭 오른쪽 클릭·메뉴 "탭의 세션 모두 다시 시작…")
+    func restartTab(_ index: Int? = nil) {
+        guard let index = index ?? workspace.selectedIndex, workspace.tabs.indices.contains(index) else { return }
+        let tab = workspace.tabs[index]
+        let name = row(workspace.sessionPane(of: tab.focused))?.title ?? "이"
+        restartSessions(tab.root.panes, tabName: name)
+    }
+
+    /// 메뉴를 켤지: 고른 화면이 살아 있는 claude·codex 인가
+    var focusedIsRestartable: Bool {
+        guard let row = focusedSessionId.flatMap(row) else { return false }
+        return !row.dormant && (row.isClaude || row.isCodex)
+    }
+
+    var selectedTabHasAgents: Bool {
+        workspace.selectedTab?.root.panes.compactMap(row).contains { !$0.dormant && ($0.isClaude || $0.isCodex) } ?? false
+    }
+
     func closeFocused() {
         if let id = selectedId { close(pane: id) } // 하위 에이전트 칸이면 그 칸만 닫힌다
     }
@@ -1727,6 +1796,8 @@ final class TermModel: ObservableObject {
         case "browser-give": browserWindows.keyPane?.giveBack()
         case "close": closeFocused()
         case "close-tab": closeTab()
+        case "restart-session": restartFocused()
+        case "restart-tab": restartTab()
         case "agent-panes-toggle": toggleAgentPanes()
         case "rename": renameFocused()
         case "save": saveFocused()

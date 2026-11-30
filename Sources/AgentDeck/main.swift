@@ -173,6 +173,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return model.focusedSessionId.map { !LocalPane.isLocal($0) } ?? false
         case "extract-pane":
             return (model.workspace.selectedTab?.root.panes.count ?? 0) > 1
+        case "restart-session":
+            return model.focusedIsRestartable
+        case "restart-tab":
+            return model.selectedTabHasAgents
         case "move-tab:left":
             return (model.workspace.selectedIndex ?? 0) > 0
         case "move-tab:right":
@@ -271,6 +275,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         shell.addItem(.separator())
         addAction(shell, "세션 닫기", "close", "w")
         addAction(shell, "탭 닫기", "close-tab", "w", [.command, .option])
+        addAction(shell, "세션 다시 시작…", "restart-session", "")
+        addAction(shell, "탭의 세션 모두 다시 시작…", "restart-tab", "")
         shell.addItem(.separator())
         addAction(shell, "화면 지우기", "clear-screen", "k")
         shell.addItem(.separator())

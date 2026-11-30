@@ -128,12 +128,17 @@ final class TerminalHostController: NSViewController {
             self.model.selectTab(index)
             self.model.rename(pane: self.model.workspace.sessionPane(of: self.model.workspace.tabs[index].focused))
         }
+        tabBar.onRestart = { [weak self] index in self?.model.restartTab(index) }
         tabBar.onMove = { [weak self] from, to in self?.model.moveTab(from: from, to: to) }
         tabBar.onDragOutside = { [weak self] index, point in self?.dragTab(index, at: point, drop: false) }
         tabBar.onDropOutside = { [weak self] index, point in self?.dragTab(index, at: point, drop: true) }
         container.onPaneDrag = { [weak self] id, point, ended in self?.drag(.pane(id), at: point, drop: ended) }
         container.onExtract = { [weak self] id in self?.model.extractPane(id) }
         container.onPin = { [weak self] id in self?.model.pin(editor: id) }
+        container.onRestart = { [weak self] id in self?.model.restartSessions([id]) }
+        container.canRestart = { [weak self] id in
+            self?.model.row(id).map { !$0.dormant && ($0.isClaude || $0.isCodex) } ?? false
+        }
         dropOverlay.isHidden = true
         for view in [container, placeholder, tabBar, dropOverlay] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
