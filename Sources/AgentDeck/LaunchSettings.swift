@@ -449,6 +449,7 @@ private struct SessionOptionsSection: View {
 private struct ScreenSection: View {
     @ObservedObject var corner = FloatCornerSetting.shared
     @ObservedObject var appearance = AppearanceSetting.shared
+    @ObservedObject var idleCollapse = IdleCollapseSetting.shared
 
     var body: some View {
         Section {
@@ -459,6 +460,18 @@ private struct ScreenSection: View {
             SectionTitle(title: "모양")
         } footer: {
             SectionNote("자동은 macOS의 라이트·다크를 따라갑니다. 터미널·편집기·도구 창·설정 창에 모두 바로 적용됩니다.")
+        }
+        Section {
+            SettingRow(title: "쉬는 세션 자동으로 접기",
+                       detail: "한 탭에 나눠 둔 세션 중 보고 있지 않은 세션이 10초 넘게 쉬면 탭 아래 칩 줄로 접습니다.",
+                       help: "칩을 누르면 원래 자리로 펼쳐집니다. 직접 펼친 세션은 다시 일하고 쉴 때까지 접지 않습니다.") {
+                SettingSwitch(title: "쉬는 세션 자동으로 접기", isOn: $idleCollapse.enabled)
+            }
+        } header: {
+            SectionTitle(title: "분할")
+        } footer: {
+            SectionNote("끄면 분할 제목의 ⌄·오른쪽 클릭·보기 메뉴로 직접 접습니다.",
+                        "접힌 세션이 작업 중·입력 대기·오류가 되면 켜고 끄는 것과 상관없이 저절로 펼쳐집니다.")
         }
         Section {
             SettingRow(title: "작은 창 버튼 위치") {

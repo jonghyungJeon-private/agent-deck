@@ -10,6 +10,8 @@ struct PaneTitle: Equatable {
     /// 이름 뒤에 붙일 글과 그 색(하위 에이전트 칸의 "작업 중"·"완료" — 세션 상태가 아니라 이름 뒤에 둔다)
     var trail: String?
     var trailColor: NSColor?
+    /// 제목 줄 오른쪽 끝에 접기 단추(⌄)를 둔다 — 펴진 화면이 둘 이상일 때
+    var collapsible = false
 
     /// 테두리에 이름 앞에 붙일 상태(쉬는 중·모름은 붙이지 않는다)
     var statusLabel: String? {
@@ -22,7 +24,7 @@ struct PaneTitle: Equatable {
 
 /// 한 탭의 분할 화면을 배치한다. 나눠져 있으면 herdr 처럼 화면마다 테두리와 제목을 두르고,
 /// 포커스된 화면 테두리를 강조색으로 그려 어디에 입력되는지 한눈에 보이게 한다. 화면 사이 틈을 끌어 크기를 바꾼다.
-final class SplitContainerView: NSView {
+final class SplitContainerView: NSView, NSViewToolTipOwner {
     /// 화면 사이 틈(끌어서 크기 조절하는 곳)
     static let gap: CGFloat = 4
     /// 테두리 안쪽 여백. 위는 제목 줄 자리(제목 글꼴이 배율을 따르므로 함께 커진다).
@@ -76,7 +78,9 @@ final class SplitContainerView: NSView {
             focusFrom = Dictionary(uniqueKeysWithValues: frames.keys.map { ($0, focusAmount($0)) })
             focused = id
         }
+        let buttonsChanged = self.titles.mapValues(\.collapsible) != titles.mapValues(\.collapsible)
         self.titles = titles
+        if buttonsChanged { refreshCollapseButtons() }
         if moved, bordered, window?.isVisible == true { tween.run(duration: Motion.fast) } else if moved { tween.settle() }
         needsDisplay = true
     }
@@ -120,7 +124,7 @@ final class SplitContainerView: NSView {
                          height: max(0, rect.height - Self.insetTop - Self.insetBottom))
                 : rect
         }
-        window?.invalidateCursorRects(for: self)
+        refreshCollapseButtons()
         needsDisplay = true
     }
 
@@ -175,13 +179,88 @@ final class SplitContainerView: NSView {
                 title.append(NSAttributedString(string: " ", attributes: attributes))
             }
             let size = title.size()
-            let maxWidth = max(0, frame.width - 24)
+            let button = collapseButtonRect(id)
+            let maxWidth = max(0, frame.width - 24 - (button.map { $0.width + 8 } ?? 0))
             let titleRect = CGRect(x: frame.minX + 10, y: frame.minY - size.height / 2,
                                    width: min(size.width, maxWidth), height: size.height)
             TermAppearance.background.setFill()
             titleRect.fill()
             title.draw(with: titleRect, options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin])
+            if let button {
+                // 접기 단추: 테두리 위에 바탕을 깔고 ⌄(탭 아래 칩 줄로 내려간다)
+                TermAppearance.background.setFill()
+                button.insetBy(dx: -3, dy: 0).fill()
+                let color = hoveredButton == id ? TermAppearance.textPrimary
+                    : mixColor(TermAppearance.textDim, TermAppearance.textSecondary, amount)
+                SymbolDrawing.draw("chevron.down", size: TermAppearance.scaled(9), weight: .semibold, color: color, centeredIn: button)
+            }
         }
+    }
+
+    // MARK: - 접기 단추
+
+    /// 접기(제목 줄의 ⌄·오른쪽 클릭 "접기")
+    var onCollapse: ((String) -> Void)?
+    /// 오른쪽 클릭 "쉬는 세션 모두 접기"(지금 탭에 접을 쉬는 세션이 있을 때만 보인다)
+    var onCollapseIdle: (() -> Void)?
+    var canCollapseIdle: (() -> Bool)?
+    private var hoveredButton: String?
+    /// 마지막으로 도움말·커서를 단 단추 자리(바뀔 때만 다시 — 선을 끄는 동안 매번 하지 않게)
+    private var buttonRects: [String: CGRect] = [:]
+
+    /// 제목 줄 오른쪽 끝의 접기 단추 자리(접을 수 있는 화면만, 이 뷰 좌표)
+    private func collapseButtonRect(_ id: String) -> CGRect? {
+        guard bordered, titles[id]?.collapsible == true, let rect = frames[id] else { return nil }
+        let side = TermAppearance.scaled(14)
+        let box = rect.insetBy(dx: 1.5, dy: 0).offsetBy(dx: 0, dy: Self.insetTop / 2)
+        guard box.width > side * 4 else { return nil } // 너무 좁으면 제목을 먼저
+        return CGRect(x: box.maxX - 10 - side, y: box.minY - side / 2, width: side, height: side)
+    }
+
+    /// 그 점(창 좌표)이 접기 단추 위면 그 화면(누르기 전에 포커스를 옮기지 않으려고)
+    func collapseButtonPane(at windowPoint: NSPoint) -> String? {
+        collapseButtonPane(atLocal: convert(windowPoint, from: nil))
+    }
+
+    private func collapseButtonPane(atLocal point: NSPoint) -> String? {
+        frames.keys.first { collapseButtonRect($0)?.insetBy(dx: -2, dy: -2).contains(point) == true }
+    }
+
+    /// 단추 자리가 바뀜(배치·제목): 도움말·손가락 커서·마우스 따라가기를 다시
+    private func refreshCollapseButtons() {
+        var rects: [String: CGRect] = [:]
+        for id in frames.keys { rects[id] = collapseButtonRect(id) }
+        guard rects != buttonRects else { return }
+        buttonRects = rects
+        if let hovered = hoveredButton, rects[hovered] == nil { hoveredButton = nil }
+        removeAllToolTips()
+        // owner 는 붙잡히지 않으므로 이 뷰가 글을 돌려준다(view(_:stringForToolTip:…))
+        for rect in rects.values { addToolTip(rect, owner: self, userData: nil) }
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        "접기 — 탭 아래 칩 줄로"
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let hovered = collapseButtonPane(atLocal: convert(event.locationInWindow, from: nil))
+        guard hovered != hoveredButton else { return }
+        hoveredButton = hovered
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard hoveredButton != nil else { return }
+        hoveredButton = nil
+        needsDisplay = true
     }
 
     // MARK: - 틈 끌기
@@ -199,6 +278,9 @@ final class SplitContainerView: NSView {
     }
 
     override func resetCursorRects() {
+        for id in frames.keys {
+            if let rect = collapseButtonRect(id) { addCursorRect(rect, cursor: .pointingHand) }
+        }
         for divider in dividers {
             addCursorRect(divider.rect.insetBy(dx: -Self.grab, dy: -Self.grab),
                           cursor: divider.axis == .horizontal ? .resizeLeftRight : .resizeUpDown)
@@ -212,6 +294,10 @@ final class SplitContainerView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         titlePress = nil
+        if let pane = collapseButtonPane(atLocal: point) {
+            onCollapse?(pane)
+            return
+        }
         guard let divider = divider(at: point), let window else {
             titlePress = titlePane(at: point).map { ($0, point) }
             // 미리보기 제목을 두 번 누르면 고정
@@ -286,6 +372,13 @@ final class SplitContainerView: NSView {
         menu.addItem(MenuAction(title: "새 탭으로 꺼내기") { [weak self] in self?.onExtract?(pane) })
         if canRestart?(pane) == true {
             menu.addItem(MenuAction(title: "세션 다시 시작…") { [weak self] in self?.onRestart?(pane) })
+        }
+        if titles[pane]?.collapsible == true || canCollapseIdle?() == true { menu.addItem(.separator()) }
+        if titles[pane]?.collapsible == true {
+            menu.addItem(MenuAction(title: "접기") { [weak self] in self?.onCollapse?(pane) })
+        }
+        if canCollapseIdle?() == true {
+            menu.addItem(MenuAction(title: "쉬는 세션 모두 접기") { [weak self] in self?.onCollapseIdle?() })
         }
         return menu
     }

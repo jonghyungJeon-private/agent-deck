@@ -173,6 +173,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return model.focusedSessionId.map { !LocalPane.isLocal($0) } ?? false
         case "extract-pane":
             return (model.workspace.selectedTab?.root.panes.count ?? 0) > 1
+        case "collapse-pane":
+            return model.canCollapseFocused
+        case "collapse-idle":
+            return model.workspace.selectedTab.map { !model.idlePanes(in: $0).isEmpty } ?? false
+        case "expand-all":
+            return model.workspace.selectedTab.map { !$0.collapsed.isEmpty } ?? false
         case "restart-session":
             return model.focusedIsRestartable
         case "restart-tab":
@@ -312,6 +318,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         view.addItem(.separator())
         addAction(view, "세션 크게 보기", "zoom", "\r", [.command, .shift])
         addAction(view, "분할 크기 같게", "equalize", "=", [.command, .control])
+        addAction(view, "세션 접기", "collapse-pane", "")
+        addAction(view, "쉬는 세션 모두 접기", "collapse-idle", "")
+        addAction(view, "접은 세션 모두 펼치기", "expand-all", "")
         for (direction, key, name) in arrows {
             // 조사: 왼쪽·오른쪽 → "으로", 위·아래 → "로"
             addAction(view, "나눈 선을 \(name)" + (direction == .left || direction == .right ? "으로" : "로"),

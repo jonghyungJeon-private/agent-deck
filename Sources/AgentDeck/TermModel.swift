@@ -933,6 +933,7 @@ final class TermModel: ObservableObject {
         reconciled = true
         let newlyDormant = next.dormant != workspace.dormant
         if changed || first { setWorkspace(next, render: true) }
+        applyCollapsePolicy()
         if requested.activate {
             NSApp.activate(ignoringOtherApps: true)
             (NSApp.windows.first { $0.canBecomeMain && $0.isVisible } ?? NSApp.windows.first)?.makeKeyAndOrderFront(nil)
@@ -1156,7 +1157,12 @@ final class TermModel: ObservableObject {
 
     /// render: 보일 화면이 바뀌었으면 true(뷰를 새로 만든다), 포커스·비율만 바뀌었으면 false
     private func setWorkspace(_ next: Workspace, render: Bool) {
+        var next = next
+        next.tidyCollapsed() // 포커스가 접은 화면으로 가면 펼친다
         let before = workspace
+        // 펼쳐진 화면(칩·모두 펼치기·목록에서 고름)은 상태가 바뀔 때까지 자동으로 다시 접지 않는다
+        let wasCollapsed = Set(before.tabs.flatMap(\.collapsed)).subtracting(next.tabs.flatMap(\.collapsed))
+        collapsePolicy.expandedByUser(wasCollapsed.filter(next.allPanes.contains).sorted())
         workspace = next
         if before.selectedTab?.focused != next.selectedTab?.focused, let id = next.selectedTab?.focused {
             paneRecent[id] = Date()
@@ -1716,33 +1722,95 @@ final class TermModel: ObservableObject {
 
     func moveFocus(_ direction: Direction) {
         guard let tab = workspace.selectedTab, !tab.zoomed,
-              let target = tab.root.neighbor(of: tab.focused, toward: direction) else { return }
+              let target = tab.layoutRoot.neighbor(of: tab.focused, toward: direction) else { return }
         focus(pane: target)
     }
 
     /// 분할 순서대로 다음/이전 화면(Ghostty goto_split previous/next)
     func cycleFocus(_ offset: Int) {
         guard let tab = workspace.selectedTab, !tab.zoomed else { return }
-        let panes = tab.root.panes
+        let panes = tab.layoutRoot.panes // 접은 화면은 건너뛴다
         guard panes.count > 1, let index = panes.firstIndex(of: tab.focused) else { return }
         focus(pane: panes[((index + offset) % panes.count + panes.count) % panes.count])
     }
 
     func toggleZoom() {
-        guard let tab = workspace.selectedTab, tab.root.panes.count > 1 else { return }
+        guard let tab = workspace.selectedTab, tab.layoutRoot.panes.count > 1 else { return }
         updateSelectedTab(render: true) { $0.zoomed.toggle() }
     }
 
+    // MARK: - 화면 접기(쉬는 세션을 접어 탭 아래 칩 줄로 — TermLayout/PaneCollapse.swift)
+
+    /// 자동 접기·알아서 펼치기 판단(세션 목록을 받을 때마다)
+    private var collapsePolicy = PaneCollapsePolicy()
+
+    private func applyCollapsePolicy() {
+        collapsePolicy.autoCollapse = IdleCollapseSetting.shared.enabled
+        // 아직 상태를 모르는 줄(연결 직후 unknown)·꺼진 화면은 빼서, 처음 읽힌 진짜 상태를 기준으로 바뀜을 본다
+        let known = rows.filter { !$0.dormant && $0.status != .unknown && $0.status != .codexUnknown }
+        let activity = Dictionary(known.map { ($0.id, $0.status.collapseActivity) }, uniquingKeysWith: { first, _ in first })
+        var next = workspace
+        if collapsePolicy.apply(to: &next, activity: activity) { setWorkspace(next, render: true) }
+    }
+
+    /// 화면 하나를 접는다(없으면 지금 화면). 펴진 화면이 하나뿐이면 접지 않는다.
+    func collapse(pane id: String? = nil) {
+        guard let id = id ?? selectedId, let index = workspace.tabIndex(containing: id) else { return }
+        var next = workspace
+        guard next.tabs[index].collapse(id) else { return }
+        setWorkspace(next, render: true)
+    }
+
+    /// 지금 화면을 접을 수 있나(메뉴)
+    var canCollapseFocused: Bool { workspace.selectedTab.map { $0.canCollapse($0.focused) } ?? false }
+
+    /// 그 탭에서 쉬는 중인 펴진 화면(포커스 화면은 빼고 — 보고 있는 화면은 접지 않는다)
+    func idlePanes(in tab: TabState) -> [String] {
+        tab.layoutRoot.panes.filter { $0 != tab.focused && row($0)?.status == .idle }
+    }
+
+    /// 지금 탭의 쉬는 세션을 모두 접는다(지금 화면은 그대로)
+    func collapseIdle() {
+        guard let index = workspace.selectedIndex else { return }
+        var next = workspace
+        guard !next.tabs[index].collapse(all: Set(idlePanes(in: next.tabs[index]))).isEmpty else { return }
+        setWorkspace(next, render: true)
+    }
+
+    /// 칩을 누름: 원래 자리로 펼치고 그 화면으로
+    func expand(pane id: String) {
+        guard let index = workspace.tabIndex(containing: id), workspace.tabs[index].isCollapsed(id) else { return }
+        var next = workspace
+        next.selected = next.tabs[index].id
+        next.tabs[index].expand(id)
+        next.tabs[index].focused = id
+        next.tabs[index].zoomed = false
+        setWorkspace(next, render: true)
+    }
+
+    /// 지금 탭의 접은 화면을 모두 펼친다(포커스는 그대로)
+    func expandAll() {
+        guard let index = workspace.selectedIndex, !workspace.tabs[index].collapsed.isEmpty else { return }
+        var next = workspace
+        next.tabs[index].collapsed = []
+        next.tabs[index].zoomed = false
+        setWorkspace(next, render: true)
+    }
+
     func equalize() {
-        updateSelectedTab { $0.root = $0.root.equalized() }
+        updateSelectedTab { $0.root = $0.root.equalized(hiding: Set($0.collapsed)) }
     }
 
     func resizeSplit(_ direction: Direction) {
-        updateSelectedTab { $0.root = $0.root.resizing($0.focused, toward: direction, by: 0.05) }
+        updateSelectedTab { $0.root = $0.root.resizing($0.focused, toward: direction, by: 0.05, hiding: Set($0.collapsed)) }
     }
 
     func setRatio(path: [Bool], ratio: Double) {
-        updateSelectedTab { $0.root = $0.root.settingRatio(at: path, to: ratio) }
+        // 선의 위치(path)는 보이는 나무(접은 화면을 뺀 것) 기준 — 원래 나무의 위치로 바꿔 적용한다
+        updateSelectedTab { tab in
+            guard let rootPath = tab.root.path(forVisible: path, hiding: Set(tab.collapsed)) else { return }
+            tab.root = tab.root.settingRatio(at: rootPath, to: ratio)
+        }
     }
 
     // MARK: - 탭·화면 옮기기
@@ -1813,6 +1881,9 @@ final class TermModel: ObservableObject {
         case "next-split": cycleFocus(1)
         case "previous-split": cycleFocus(-1)
         case "zoom": toggleZoom()
+        case "collapse-pane": collapse()
+        case "collapse-idle": collapseIdle()
+        case "expand-all": expandAll()
         case "equalize": equalize()
         case "resize": if let direction = parts.dropFirst().first.flatMap({ Direction(rawValue: $0) }) { resizeSplit(direction) }
         case "move-tab": moveSelectedTab(by: parts.dropFirst().first == "left" ? -1 : 1)

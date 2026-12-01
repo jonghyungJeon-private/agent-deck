@@ -142,6 +142,15 @@ enum WorkStatus: Equatable {
         }
     }
 
+    /// 화면 접기 판단(TermLayout.PaneCollapsePolicy): 일·대기·오류는 펼칠 일, 쉬는 중은 접을 일
+    var collapseActivity: CollapseActivity {
+        switch self {
+        case .working, .orchestrating, .waiting, .error: return .active
+        case .idle: return .idle
+        case .none, .unknown, .codexUnknown, .done: return .other
+        }
+    }
+
     static func top(_ statuses: [WorkStatus]) -> WorkStatus {
         statuses.max { $0.rank < $1.rank } ?? .none
     }

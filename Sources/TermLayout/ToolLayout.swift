@@ -212,6 +212,8 @@ public struct ToolLayout: Equatable, Sendable {
     public var appearance: AppearanceMode = .default
     /// 에이전트가 브라우저를 쓰기 시작하면 작은 창을 자동으로 연다(설정 → 브라우저, 기본 켬 — 빠졌거나 모르는 값이면 켬)
     public var autoOpenBrowser = true
+    /// 쉬는 세션 자동으로 접기(설정 → 화면, 기본 끔 — 빠졌거나 모르는 값이면 끔)
+    public var autoCollapseIdle = false
 
     public static let defaultWidths: [DockSide: Double] = [.left: 260, .right: 280]
     /// 브라우저가 보이는 도크의 처음 폭(페이지가 읽힐 만큼) — 사람이 넓히거나 줄이면 그 폭을 기억한다
@@ -373,6 +375,7 @@ extension ToolLayout: Codable {
         var floatCorner: String?
         var appearance: String?
         var autoOpenBrowser: LenientBool?
+        var autoCollapseIdle: LenientBool?
     }
 
     /// 모양이 달라도(문자열·숫자…) 파일 전체를 못 읽게 만들지 않는 불리언: 못 읽으면 nil
@@ -432,6 +435,7 @@ extension ToolLayout: Codable {
         floatCorner = file.floatCorner.flatMap(FloatCorner.init(rawValue:)) ?? .topRight // 빠졌거나 모르는 값은 오른쪽 위
         appearance = AppearanceMode(stored: file.appearance) // 빠졌거나 모르는 값은 자동
         autoOpenBrowser = file.autoOpenBrowser?.value ?? true // 빠졌거나 모르는 값은 켬
+        autoCollapseIdle = file.autoCollapseIdle?.value ?? false // 빠졌거나 모르는 값은 끔
         // 숨긴 도구의 마지막 쪽이 없으면 기본 쪽
         for tool in ToolID.allCases where side(of: tool) != .hidden { lastSides[tool] = side(of: tool) }
         normalize()
@@ -452,7 +456,8 @@ extension ToolLayout: Codable {
                  fontSize: fontSize,
                  browserFloat: Self.encodeFloat(browserFloat), terminalFloat: Self.encodeFloat(terminalFloat),
                  floatCorner: floatCorner.rawValue, appearance: appearance == .default ? nil : appearance.rawValue,
-                 autoOpenBrowser: autoOpenBrowser ? nil : LenientBool(false))
+                 autoOpenBrowser: autoOpenBrowser ? nil : LenientBool(false),
+                 autoCollapseIdle: autoCollapseIdle ? LenientBool(true) : nil)
             .encode(to: encoder)
     }
 

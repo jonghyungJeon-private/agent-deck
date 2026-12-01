@@ -17,6 +17,9 @@ final class TerminalHostController: NSViewController {
     /// 보이는 하위 에이전트 칸(보이는 탭의 칸만 만들고 읽는다 — 탭이 가려지면 놓는다)
     private(set) var agentViews: [String: AgentTranscriptView] = [:]
     private let container = SplitContainerView()
+    /// 탭 아래 칩 줄: 접은 화면(없으면 높이 0)
+    private let shelf = CollapsedShelfView()
+    private var shelfHeight: NSLayoutConstraint!
     /// 화면이 하나도 없을 때(또는 연결 중·끊김): 아이콘 + 한 줄 안내(안내 글만 — 버튼은 두지 않는다)
     private let placeholder = NSStackView()
     private let placeholderIcon = NSImageView()
@@ -94,6 +97,8 @@ final class TerminalHostController: NSViewController {
             guard let self, event.window === self.view.window, let content = event.window?.contentView,
                   let hit = content.hitTest(content.convert(event.locationInWindow, from: nil)),
                   hit === self.container || hit.isDescendant(of: self.container),
+                  // 접기 단추는 누른 화면으로 포커스를 옮기지 않는다(접으면 지금 보던 화면에 그대로 남게)
+                  self.container.collapseButtonPane(at: event.locationInWindow) == nil,
                   let id = self.container.paneId(at: event.locationInWindow) else { return event }
             self.model.focus(pane: id, fromClick: true)
             if let pane = self.terminals[id], hit === pane.view || hit.isDescendant(of: pane.view) {
@@ -139,8 +144,16 @@ final class TerminalHostController: NSViewController {
         container.canRestart = { [weak self] id in
             self?.model.row(id).map { !$0.dormant && ($0.isClaude || $0.isCodex) } ?? false
         }
+        container.onCollapse = { [weak self] id in self?.model.collapse(pane: id) }
+        container.onCollapseIdle = { [weak self] in self?.model.collapseIdle() }
+        container.canCollapseIdle = { [weak self] in
+            guard let self, let tab = self.model.workspace.selectedTab else { return false }
+            return !self.model.idlePanes(in: tab).isEmpty
+        }
+        shelf.onExpand = { [weak self] id in self?.model.expand(pane: id) }
+        shelf.onExpandAll = { [weak self] in self?.model.expandAll() }
         dropOverlay.isHidden = true
-        for view in [container, placeholder, tabBar, dropOverlay] as [NSView] {
+        for view in [container, shelf, placeholder, tabBar, dropOverlay] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -156,6 +169,7 @@ final class TerminalHostController: NSViewController {
         placeholder.addArrangedSubview(placeholderLabel)
         applyPlaceholderFonts()
         tabBarHeight = tabBar.heightAnchor.constraint(equalToConstant: 0)
+        shelfHeight = shelf.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             tabBar.topAnchor.constraint(equalTo: root.topAnchor),
             tabBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -164,7 +178,11 @@ final class TerminalHostController: NSViewController {
             container.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             container.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             container.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            container.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            container.bottomAnchor.constraint(equalTo: shelf.topAnchor),
+            shelf.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            shelf.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            shelf.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            shelfHeight,
             dropOverlay.topAnchor.constraint(equalTo: root.topAnchor),
             dropOverlay.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             dropOverlay.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -254,6 +272,8 @@ final class TerminalHostController: NSViewController {
         // 탭을 옮길 때는 지금처럼 바로. 칸 크기를 끌어 바꾸는 것은 render 를 거치지 않는다.
         if let tab, tab.id == renderedTabId, Set(container.tree?.panes ?? []) != ids { container.crossFadeNextChange(key: "paneLayout") }
         renderedTabId = tab?.id
+        // 칩 줄 높이를 먼저 정해 분할 화면이 맞는 크기로 놓이게(터미널은 크기가 정해진 뒤 붙는다)
+        if updateShelf() { view.layoutSubtreeIfNeeded() }
         container.update(tree: visible, views: views, focused: tab?.focused, titles: paneTitles)
         // 크기가 정해진 뒤 붙어야 지난 출력이 맞는 크기로 그려진다
         created.forEach { $0.attach() }
@@ -278,8 +298,26 @@ final class TerminalHostController: NSViewController {
     /// 목록이 새로 왔을 때 테두리 제목만 고친다(포커스는 건드리지 않음)
     func refreshTitles() {
         container.setFocused(model.workspace.selectedTab?.focused, titles: paneTitles)
+        updateShelf()
         updateTabBar()
     }
+
+    /// 칩 줄: 지금 탭의 접은 화면(이름·상태). 높이가 바뀌었으면 true.
+    @discardableResult
+    private func updateShelf() -> Bool {
+        let tab = model.connected ? model.workspace.selectedTab : nil
+        shelf.update((tab?.collapsed ?? []).map { id in
+            CollapsedShelfView.Chip(id: id, name: model.agentPaneHead(id)?.name ?? model.paneLabel(id),
+                                    status: model.row(id)?.status ?? .none)
+        })
+        let height = shelf.chips.isEmpty ? 0 : CollapsedShelfView.height
+        guard shelfHeight.constant != height else { return false }
+        shelfHeight.constant = height
+        return true
+    }
+
+    /// 칩 줄 좌표(시험용)
+    var debugShelfPoints: [String] { shelf.debugChipPoints() }
 
     private func updateTabBar() {
         let workspace = model.workspace
@@ -324,15 +362,17 @@ final class TerminalHostController: NSViewController {
 
     /// 분할 테두리에 쓰는 화면 제목과 상태
     private var paneTitles: [String: PaneTitle] {
-        Dictionary(uniqueKeysWithValues: (Array(terminals.keys) + Array(editorViews.keys) + Array(agentViews.keys)).map { id in
+        let tab = model.workspace.selectedTab
+        return Dictionary(uniqueKeysWithValues: (Array(terminals.keys) + Array(editorViews.keys) + Array(agentViews.keys)).map { id in
             // 하위 에이전트 칸: "↳ 설명 · 작업 중|완료"(세션 상태가 아니라 이름 뒤에 붙는다 — 알림·소리와 상관없다)
             if let head = model.agentPaneHead(id) {
                 let color = head.status == "작업 중" ? TermAppearance.statusWorking : TermAppearance.statusDone
-                return (id, PaneTitle(name: head.name, trail: head.status, trailColor: color))
+                return (id, PaneTitle(name: head.name, trail: head.status, trailColor: color,
+                                      collapsible: tab?.canCollapse(id) == true))
             }
             let status = model.row(id)?.status ?? .none
             return (id, PaneTitle(name: model.paneLabel(id), status: status,
-                           preview: model.workspace.editors[id]?.isPreview == true))
+                           preview: model.workspace.editors[id]?.isPreview == true, collapsible: tab?.canCollapse(id) == true))
         })
     }
 
@@ -390,6 +430,8 @@ final class TerminalHostController: NSViewController {
         applyPlaceholderFonts()
         tabBar.scaleChanged()
         container.scaleChanged()
+        shelf.scaleChanged()
+        updateShelf()
     }
 
     /// 빈 화면 안내 글꼴·아이콘 크기(글꼴 배율을 따른다)

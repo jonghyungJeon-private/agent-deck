@@ -150,15 +150,17 @@ public indirect enum SplitNode: Codable, Equatable {
         return best?.id
     }
 
-    /// id 를 품은 가장 가까운 같은 방향 갈래의 선을 direction 쪽으로 옮긴다(Ghostty resize_split)
-    public func resizing(_ id: String, toward direction: Direction, by delta: Double) -> SplitNode {
+    /// id 를 품은 가장 가까운 같은 방향 갈래의 선을 direction 쪽으로 옮긴다(Ghostty resize_split).
+    /// 반대쪽이 모두 hidden(접은 화면)인 갈래는 보이지 않는 선이라 건너뛴다.
+    public func resizing(_ id: String, toward direction: Direction, by delta: Double, hiding hidden: Set<String> = []) -> SplitNode {
         func walk(_ node: SplitNode) -> (SplitNode, done: Bool) {
             guard case .split(let axis, let ratio, let first, let second) = node else { return (node, false) }
             let inFirst = first.contains(id)
             guard inFirst || second.contains(id) else { return (node, false) }
             let (child, done) = walk(inFirst ? first : second)
             let rebuilt = SplitNode.split(axis: axis, ratio: ratio, first: inFirst ? child : first, second: inFirst ? second : child)
-            if done || axis != direction.axis { return (rebuilt, done) }
+            let otherVisible = (inFirst ? second : first).panes.contains { !hidden.contains($0) }
+            if done || axis != direction.axis || !otherVisible { return (rebuilt, done) }
             let sign: Double = direction == .right || direction == .down ? 1 : -1
             let next = min(max(ratio + sign * delta, Self.minRatio), 1 - Self.minRatio)
             return (.split(axis: axis, ratio: next, first: first, second: second), true)
@@ -200,17 +202,45 @@ public indirect enum SplitNode: Codable, Equatable {
         return .split(axis: a, ratio: r, first: first.equalizing(exactly: panes), second: second.equalizing(exactly: panes))
     }
 
-    /// 같은 방향으로 이어진 화면이 같은 크기가 되게(Ghostty equalize_splits)
-    public func equalized() -> SplitNode {
+    /// 같은 방향으로 이어진 화면이 같은 크기가 되게(Ghostty equalize_splits).
+    /// hidden(접은 화면)은 세지 않는다 — 보이는 화면끼리 같은 크기. 한쪽이 모두 숨은 갈래는 보이지 않으니 비율을 그대로 둔다.
+    public func equalized(hiding hidden: Set<String> = []) -> SplitNode {
         func weight(_ node: SplitNode, _ axis: SplitAxis) -> Double {
-            if case .split(let a, _, let first, let second) = node, a == axis {
-                return weight(first, axis) + weight(second, axis)
+            switch node {
+            case .pane(let id):
+                return hidden.contains(id) ? 0 : 1
+            case .split(let a, _, let first, let second):
+                if a == axis { return weight(first, axis) + weight(second, axis) }
+                return node.panes.contains { !hidden.contains($0) } ? 1 : 0
             }
-            return 1
         }
-        guard case .split(let axis, _, let first, let second) = self else { return self }
+        guard case .split(let axis, let ratio, let first, let second) = self else { return self }
         let a = weight(first, axis), b = weight(second, axis)
-        return .split(axis: axis, ratio: a / (a + b), first: first.equalized(), second: second.equalized())
+        return .split(axis: axis, ratio: a > 0 && b > 0 ? a / (a + b) : ratio,
+                      first: first.equalized(hiding: hidden), second: second.equalized(hiding: hidden))
+    }
+
+    /// 숨긴 화면을 뺀 나무(layout 이 쓰는 모양)의 갈래 위치 → 이 나무의 갈래 위치. 숨긴 화면만 남는 갈래는 보이는 나무에서 사라지므로 건너뛴다.
+    /// 보이는 나무에서 끈 선의 비율을 이 나무에 맞게 적용할 때 쓴다. 없는 위치면 nil.
+    public func path(forVisible path: [Bool], hiding hidden: Set<String>) -> [Bool]? {
+        func visible(_ node: SplitNode) -> Bool { node.panes.contains { !hidden.contains($0) } }
+        var node = self
+        var rest = path[...]
+        var result: [Bool] = []
+        while case .split(_, _, let first, let second) = node {
+            let a = visible(first), b = visible(second)
+            if a && b {
+                guard let step = rest.popFirst() else { return result }
+                result.append(step)
+                node = step ? second : first
+            } else if a || b {
+                result.append(b)
+                node = b ? second : first
+            } else {
+                return nil
+            }
+        }
+        return nil
     }
 }
 
@@ -222,16 +252,43 @@ public struct TabState: Codable, Equatable, Identifiable {
     public var focused: String
     /// 한 화면만 크게(Ghostty toggle_split_zoom)
     public var zoomed: Bool
+    /// 접어 둔 화면(접은 순서). 분할에서 빠지고 탭 아래 칩 줄에 모인다. root 에는 그대로 있어 펼치면 원래 자리로 돌아간다(PaneCollapse.swift).
+    public var collapsed: [String]
 
-    public init(id: String = UUID().uuidString, root: SplitNode, focused: String, zoomed: Bool = false) {
+    public init(id: String = UUID().uuidString, root: SplitNode, focused: String, zoomed: Bool = false, collapsed: [String] = []) {
         self.id = id
         self.root = root
         self.focused = focused
         self.zoomed = zoomed
+        self.collapsed = collapsed
     }
 
-    /// 지금 화면에 보일 배치
-    public var visibleRoot: SplitNode { zoomed && root.panes.count > 1 ? .pane(focused) : root }
+    enum CodingKeys: String, CodingKey { case id, root, focused, zoomed, collapsed }
+
+    // 예전 배치 파일(접기 없음)도 읽는다. 접은 화면이 없으면 쓰지 않는다(파일이 예전과 같게).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        root = try c.decode(SplitNode.self, forKey: .root)
+        focused = try c.decode(String.self, forKey: .focused)
+        zoomed = try c.decodeIfPresent(Bool.self, forKey: .zoomed) ?? false
+        collapsed = try c.decodeIfPresent([String].self, forKey: .collapsed) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(root, forKey: .root)
+        try c.encode(focused, forKey: .focused)
+        try c.encode(zoomed, forKey: .zoomed)
+        if !collapsed.isEmpty { try c.encode(collapsed, forKey: .collapsed) }
+    }
+
+    /// 지금 화면에 보일 배치(접은 화면을 빼고, 크게 보기면 포커스 화면만)
+    public var visibleRoot: SplitNode {
+        let layout = layoutRoot
+        return zoomed && layout.panes.count > 1 ? .pane(focused) : layout
+    }
 }
 
 /// 화면을 다시 만들 때 필요한 것(데몬이 꺼져 화면이 사라졌을 때 같은 자리에 되살린다)
@@ -522,6 +579,7 @@ public struct Workspace: Codable, Equatable {
         // 그 자리는 옆 화면이 채운다(브라우저 자체는 세션의 칩·창으로 그대로 볼 수 있다).
         for pane in allPanes where BrowserPane.isBrowser(pane) { remove(pane: pane) }
         browsers = [:]
+        tidyCollapsed()
         if !tabs.contains(where: { $0.id == selected }) { selected = tabs.first?.id }
     }
 
@@ -545,8 +603,9 @@ public struct Workspace: Codable, Equatable {
         guard tabs.indices.contains(index) else { return false }
         let tab = tabs[index]
         // 하위 에이전트 칸은 세션이 아니라 건너뛴다(칸만 있는 탭이면 어쩔 수 없이 그 칸들)
-        let sessions = tab.root.panes.filter { !AgentPane.isAgentPane($0) }
-        let panes = sessions.isEmpty ? tab.root.panes : sessions
+        // 접은 화면도 건너뛴다(칩 줄에서 펼친다)
+        let sessions = tab.layoutRoot.panes.filter { !AgentPane.isAgentPane($0) }
+        let panes = sessions.isEmpty ? tab.layoutRoot.panes : sessions
         var position = 0
         if selected == tab.id, let focused = panes.firstIndex(of: sessionPane(of: tab.focused)) {
             position = (focused + 1) % panes.count
@@ -569,14 +628,20 @@ public struct Workspace: Codable, Equatable {
             }
             return
         }
+        tab.collapsed.removeAll { $0 == pane }
         if tab.focused == pane {
-            let order = tab.root.panes
+            // 옆의 펴진 화면으로(접은 화면으로 가면 펼쳐져 버린다). 펴진 화면이 없으면 모두 펼친다.
+            let order = tab.root.panes.filter { !tab.collapsed.contains($0) }
             let position = order.firstIndex(of: pane) ?? 0
-            let remaining = root.panes
+            var remaining = root.panes.filter { !tab.collapsed.contains($0) }
+            if remaining.isEmpty {
+                remaining = root.panes
+                tab.collapsed = []
+            }
             tab.focused = remaining[min(max(position - 1, 0), remaining.count - 1)]
         }
         tab.root = root
-        if root.panes.count == 1 { tab.zoomed = false }
+        if tab.layoutRoot.panes.count <= 1 { tab.zoomed = false }
         tabs[index] = tab
     }
 
@@ -609,6 +674,7 @@ public struct Workspace: Codable, Equatable {
             var tab = tabs[into]
             tab.root = tab.root.inserting(source.root, at: target, toward: direction)
             tab.focused = source.focused
+            tab.collapsed += source.collapsed // 합친 탭에서 접혀 있던 화면은 그대로 접힌 채로
             tab.zoomed = false
             tabs[into] = tab
             tabs.remove(at: from)

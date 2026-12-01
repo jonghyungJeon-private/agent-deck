@@ -23,6 +23,15 @@ final class BrowserAutoOpenSetting: ObservableObject {
     private init() {}
 }
 
+/// 설정 창 "화면" 탭의 "쉬는 세션 자동으로 접기"(기본 끔) — `ui.json` 의 `autoCollapseIdle`.
+/// 켜면 탭에서 보고 있지 않은 화면이 잠시 쉬는 중이면 탭 아래 칩 줄로 접는다(TermModel.applyCollapsePolicy 가 읽는다).
+/// 끄면 접기는 사람이 할 때만(분할 제목의 접기 단추·오른쪽 클릭·보기 메뉴). 접힌 세션이 일·입력 대기·오류가 되면 펼치는 것은 늘 켜져 있다.
+final class IdleCollapseSetting: ObservableObject {
+    static let shared = IdleCollapseSetting()
+    @Published var enabled = false
+    private init() {}
+}
+
 final class ToolWindowsController: NSObject {
     let split = NSSplitViewController()
     private(set) var layout: ToolLayout
@@ -39,6 +48,7 @@ final class ToolWindowsController: NSObject {
     private let scratchPanel = FloatPanel(spec: .terminal, closeTip: "작은 터미널 가리기 (⌃`) — 셸은 계속 실행됩니다")
     private var cornerObserver: AnyCancellable?
     private var autoOpenObserver: AnyCancellable?
+    private var idleCollapseObserver: AnyCancellable?
     /// 작은 창을 끄는 동안의 자동 배치 보류(창마다) — 끝나면 한 번 돌린다
     private var floatGate = FloatLayoutGate<FloatKind>()
     /// 에이전트 활동에 따른 자동 열기·닫기 중(그 열림·닫힘은 사람이 한 것이 아니다)
@@ -131,6 +141,13 @@ final class ToolWindowsController: NSObject {
                 self?.save()
             }
         wireBrowserAuto()
+        // 쉬는 세션 자동으로 접기(설정 → 화면): 바뀌면 ui.json 에 저장
+        IdleCollapseSetting.shared.enabled = layout.autoCollapseIdle
+        idleCollapseObserver = IdleCollapseSetting.shared.$enabled.dropFirst().removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                self?.layout.autoCollapseIdle = enabled
+                self?.save()
+            }
         // 화면 모드(설정 → 화면): 바뀌면 ui.json 에 저장(적용은 AppearanceSetting 이 NSApp.appearance 로 바로 한다)
         layout.appearance = AppearanceSetting.shared.mode
         appearanceObserver = AppearanceSetting.shared.$mode.dropFirst().removeDuplicates().receive(on: DispatchQueue.main)
