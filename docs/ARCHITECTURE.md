@@ -562,6 +562,13 @@ Metal 은 앞선 작은 시험에서 CoreText 보다 이점이 없어 기본값 
       나오는 곳(주석·문자열 밖). 가까운 폴더부터 백그라운드에서 찾고 500곳까지. 지금 파일은 저장 안 한 편집 내용으로. 선언 줄은 "선언" 표시.
     - **⌘O** 심볼로(터미널 화면에서도 — 그 화면 폴더의 프로젝트): 클래스·함수·속성 이름을 낙타 혹으로(`UsrSvc` → UserService, `fBI` → findById).
       찾기 칸은 영문 입력으로 바뀐다(한글 자판인 채로 눌러도 바로). 같은 점수면 타입이 먼저.
+    - **⇧⌘O** 파일로(files 트리에 포커스가 있으면 ⌘F, files 머리 줄 🔍 도): files 도구가 보이면 그 루트, 아니면 files 도구와 같은 규칙의 루트에서
+      파일 이름을 찾아 files 트리에서 두 번 클릭한 것과 같이 연다(지금 화면 옆 미리보기 — 열면 트리에도 드러난다). 맞추기는 `EditorCore.FileNameSearch`:
+      파일 이름에 낙타 혹(`FTC` → FilesToolController.swift), 안 맞으면 대소문자 무시 부분 글(한글 이름 `의록` → 회의록.md),
+      `/` 앞은 폴더 경로에 차례로 들어 있어야 한다(`abx/skill`, 끝이 `/` 면 그 폴더 안 전부). 이름 전체·확장자 뺀 이름이 같으면 먼저, 얕은 경로가 조금 먼저.
+      빈 칸이면 그 루트에 열어 둔 편집기 파일(최근 것부터). 한글 파일 이름이 있어 입력기는 바꾸지 않는다.
+      목록(`FileListStore`): git 이면 `git ls-files -co --exclude-standard`, 아니면 폴더를 걷는다(색인과 같은 폴더를 뺀다, 10만 개까지).
+      최근 루트 3개만 들고, 10초 넘은 목록은 열 때 옛 목록으로 먼저 찾고 백그라운드에서 다시 읽는다. 찾기는 백그라운드에서, 새로 치면 옛 찾기는 멈춘다.
     - **⌘[ / ⌘]** 뒤로/앞으로(편집기 화면일 때): 위 이동들로 건너뛰기 직전 자리를 파일을 넘어 기억한다(50개). 기록이 없으면 아무것도 안 한다
       (화면 이동으로 넘기지 않음). 터미널 화면에선 그대로 이전/다음 화면, 화면 이동은 ⌘⌥방향키로도.
     - 색인: 처음 이동할 때 그 프로젝트(git 작업 트리 맨 위, 아니면 파일 폴더 — files 도구와 같은 규칙)만 낮은 우선순위로 만든다.
@@ -682,7 +689,7 @@ Metal 은 앞선 작은 시험에서 CoreText 보다 이점이 없어 기본값 
   세션 이동 시험: `action next-attention`·`switcher <이름·폴더>`·`popup`·`popup-key <up|down|enter|esc>`. `chord cmd+j|cmd+p`는 실제 단축키 경로(⌘K 는 화면 지우기).
   터미널 찾기 시험: `terminal-find <글>`·`terminal-find-state`(개수·선택 문자열·칸·스크롤)·`terminal-find-case on|off`·`terminal-find-close`. `terminal-click`은 터미널 가운데에 실제 마우스 이벤트를 넣고, `pane-find-menu`는 찾기 메뉴의 켜짐을 출력한다.
   창 포커스 시험은 `settings key`·`main-key`, 메뉴 실행 경로는 `pane-find-menu-action pane-find`를 쓴다.
-  이동 시험 명령: `goto [<줄>:<열>]`·`usages [<줄>:<열>]`·`symbol <글>`·`popup`(목록 내용)·`popup-key <up|down|enter|esc>`·
+  이동 시험 명령: `goto [<줄>:<열>]`·`usages [<줄>:<열>]`·`symbol <글>`·`file [<글>]`(⇧⌘O)·`popup`(목록 내용)·`popup-key <up|down|enter|esc>`·
   `cmd-click <줄>:<열>`·`cmd-hover <줄>:<열>`(밑줄 확인)·`nav-back`·`nav-forward`·`nav-state`·`index-state`·`index-build <루트>`(색인 시간·메모리).
   미리보기 시험 명령: `editor-preview [on|off|toggle]`·`editor-preview-state`·`editor-preview-html <파일>`·`editor-preview-snap <png>`·
   `editor-preview-js <식>`(앱 쪽 세계에서 실행)·`editor-preview-raw`(거르지 않은 HTML — CSP·스크립트 끄기만으로 막히는지 확인).

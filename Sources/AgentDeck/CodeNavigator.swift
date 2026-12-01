@@ -381,6 +381,119 @@ final class CodeNavigator {
         }
     }
 
+    // MARK: - ⇧⌘O 파일로
+
+    /// 파일 목록(최근 루트 3개)
+    let fileLists = FileListStore()
+    /// files 도구가 보이면 그 루트(트리에서 보는 곳과 같은 곳에서 찾는다). 도구 창 관리자가 채운다.
+    var visibleFilesRoot: (() -> FilesRoot?)?
+    private let fileSearchQueue = DispatchQueue(label: "AgentDeck.filesearch", qos: .userInitiated)
+    private let fileSearchTicket = SearchTicket()
+
+    /// 지금 화면의 루트: files 도구가 보이면 그 루트, 아니면 files 도구와 같은 규칙(편집기 파일·화면 폴더의 작업 트리 맨 위)
+    private func focusedFilesRoot() -> FilesRoot? {
+        if let root = visibleFilesRoot?() { return root }
+        if let editor = host.focusedEditor {
+            let root = IndexStore.root(forFile: editor.document.path)
+            return FilesRoot(path: root.path, isGit: root.isGit)
+        }
+        return FilesToolController.root(for: model.focusedRow)
+    }
+
+    /// 파일 이름으로 찾아 연다(files 트리에서 두 번 클릭한 것과 같이 — 지금 화면 옆 미리보기). root 가 없으면 지금 화면의 루트.
+    func gotoFile(root given: FilesRoot? = nil) {
+        closePopup(restoreFocus: false)
+        host.sessionSwitcher.close(restoreFocus: false)
+        _ = newRequest()
+        guard let root = given ?? focusedFilesRoot() else {
+            let popup = NavigatorPopupView(title: "파일로 이동", searchable: true)
+            present(popup, rows: [], targets: [], anchor: nil, empty: "열린 세션이 없습니다", romanInput: false)
+            return
+        }
+        let popup = NavigatorPopupView(title: "파일로 이동 · \((root.path as NSString).lastPathComponent)", searchable: true,
+                                       placeholder: "파일 이름 — 낙타 혹: FTC → FilesToolController · 폴더는 /: abx/skill")
+        popup.onQuery = { [weak self, weak popup] query in
+            guard let self, let popup else { return }
+            self.queryFiles(query, root: root, popup: popup)
+        }
+        // 한글 파일 이름도 있으므로 입력기는 그대로 둔다(⌘O 심볼 찾기와 다르다)
+        present(popup, rows: [], targets: [], anchor: nil, romanInput: false)
+        popup.onChoose = { [weak self] row in
+            guard let self, self.popupTargets.indices.contains(row) else { return }
+            self.openFound(self.popupTargets[row].path)
+        }
+        queryFiles("", root: root, popup: popup)
+        if let listing = fileLists.cached(root.path) { updateFileStatus(listing, popup) } else { popup.setStatus("읽는 중…") }
+        if fileLists.isStale(root.path) {
+            fileLists.load(root: root.path, isGit: root.isGit) { [weak self, weak popup] listing in
+                guard let self, let popup, self.popup === popup else { return }
+                self.updateFileStatus(listing, popup)
+                let query = popup.field.stringValue
+                if !query.trimmingCharacters(in: .whitespaces).isEmpty { self.queryFiles(query, root: root, popup: popup) }
+            }
+        }
+    }
+
+    private func openFound(_ path: String) {
+        closePopup(restoreFocus: false)
+        if let here = currentLocation() { history.record(here) }
+        model.openFromTree(path)
+    }
+
+    private func updateFileStatus(_ listing: FileListStore.Listing, _ popup: NavigatorPopupView) {
+        popup.setStatus("파일 \(Self.count(listing.paths.count))" + (listing.truncated ? "+ (처음 \(Self.count(listing.paths.count))개만)" : ""))
+    }
+
+    /// 루트 안에 열려 있는 편집기 파일(최근에 본 것부터)
+    private func openEditorFiles(in root: FilesRoot) -> [String] {
+        let workspace = model.workspace
+        return workspace.editors
+            .filter { root.contains($0.value.path) }
+            .sorted { (model.paneRecent[$0.key] ?? .distantPast) > (model.paneRecent[$1.key] ?? .distantPast) }
+            .map(\.value.path)
+    }
+
+    private func queryFiles(_ query: String, root: FilesRoot, popup: NavigatorPopupView) {
+        let open = openEditorFiles(in: root)
+        let openSet = Set(open)
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            // 빈 칸: 이 프로젝트에 열어 둔 파일(최근 것부터)
+            _ = fileSearchTicket.next()
+            setRows(popup, open.map { fileRow(rel: root.relative($0) ?? $0, matched: [], tag: "열림") },
+                    targets: open.map { Target(path: $0, line: 0, column: nil, name: nil) },
+                    empty: "파일 이름을 입력하세요")
+            if let listing = fileLists.cached(root.path) { updateFileStatus(listing, popup) }
+            return
+        }
+        guard let listing = fileLists.cached(root.path) else { return } // 다 읽으면 다시 찾는다
+        let ticket = fileSearchTicket.next()
+        let paths = listing.paths
+        let searchTicket = fileSearchTicket
+        fileSearchQueue.async { [weak self] in
+            let hits = FileNameSearch.search(paths, query: query, cancelled: { !searchTicket.isCurrent(ticket) })
+            DispatchQueue.main.async {
+                guard let self, let popup = self.popup, popup.field.stringValue == query, searchTicket.isCurrent(ticket) else { return }
+                let rows = hits.map { hit in
+                    self.fileRow(rel: hit.path, matched: hit.matched, tag: openSet.contains(root.path + "/" + hit.path) ? "열림" : nil)
+                }
+                popup.setStatus(hits.isEmpty ? "없음" : "\(hits.count)\(hits.count >= 200 ? "+" : "")개 · 파일 \(Self.count(paths.count))")
+                self.setRows(popup, rows, targets: hits.map { Target(path: root.path + "/" + $0.path, line: 0, column: nil, name: nil) },
+                             empty: "‘\(query)’에 맞는 파일이 없습니다")
+            }
+        }
+    }
+
+    /// 위 줄: 파일 이름(맞춘 글자 강조), 아래 줄: 들어 있는 폴더(루트 기준)
+    private func fileRow(rel: String, matched: [Int], tag: String?) -> NavigatorRow {
+        let name = (rel as NSString).lastPathComponent
+        let folder = (rel as NSString).deletingLastPathComponent
+        let title = NSMutableAttributedString(string: name, attributes: [.font: EditorStyle.font, .foregroundColor: TermAppearance.textPrimary])
+        for i in matched where i < title.length {
+            title.addAttributes([.foregroundColor: TermAppearance.accent, .font: Self.boldCode], range: NSRange(location: i, length: 1))
+        }
+        return NavigatorRow(title: title, detail: folder.isEmpty ? "./" : folder + "/", tag: tag)
+    }
+
     // MARK: - 뒤로·앞으로
 
     var canGoBack: Bool { history.canGoBack }
@@ -420,7 +533,8 @@ final class CodeNavigator {
 
     // MARK: - 목록 창
 
-    private func present(_ popup: NavigatorPopupView, rows: [NavigatorRow], targets: [Target], anchor: NSRect?, empty: String? = nil) {
+    private func present(_ popup: NavigatorPopupView, rows: [NavigatorRow], targets: [Target], anchor: NSRect?, empty: String? = nil,
+                         romanInput: Bool = true) {
         closePopup(restoreFocus: false)
         self.popup = popup
         popupTargets = targets
@@ -436,7 +550,7 @@ final class CodeNavigator {
         place(popup, anchor: anchor)
         popup.fadeIn()
         container.window?.makeFirstResponder(popup.focusTarget)
-        if popup.searchable { popup.preferRomanInput(true) }
+        if popup.searchable, romanInput { popup.preferRomanInput(true) }
         // 바깥을 누르면 닫는다
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, let popup = self.popup, event.window === popup.window else { return event }

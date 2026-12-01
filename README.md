@@ -173,6 +173,7 @@ gh api repos/jonghyungJeon-private/agent-deck/contents/scripts/install.sh -H 'Ac
 | | ⌘F · ⌥⌘F · ⌘G ⇧⌘G | 찾기 · 바꾸기 · 다음/이전 찾기 |
 | | ⇧⌘V | Markdown 편집 ↔ 미리보기 |
 | 코드 이동 | ⌘B (⌘+클릭) · ⌥F7 · ⌘O | 선언으로 · 사용 위치 · 심볼로 |
+| | ⇧⌘O (files 트리에선 ⌘F, 머리 줄 🔍) | 파일 이름으로 찾아 열기 — 낙타 혹(`FTC` → FilesToolController), 폴더는 `/`(`abx/skill`) |
 | | ⌘[ ⌘] (편집기에서) | 뒤로 · 앞으로 |
 | 글자 | ⌘+ · ⌘− · ⌘0 | 크게 · 작게 · 기본 크기(터미널·편집기 글과 함께 탭 줄·분할 제목·spaces·files·상태 줄·이동 목록도 같은 비율로, 0.8~1.6배) |
 | 터미널 | ⌘F · ⌘G ⇧⌘G | 현재 버퍼에서 찾기 · 다음/이전(↩·⇧↩도 가능, esc 닫기, Aa 대소문자 구분) |

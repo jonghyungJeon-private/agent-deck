@@ -98,6 +98,8 @@ final class FilesToolController: NSViewController, ToolContent, NSOutlineViewDat
     var onOpenFileSplit: ((String, SplitAxis) -> Void)?
     /// 머리 줄 오른쪽 클릭 메뉴(옮기기·숨기기, 도구 창 관리자가 채운다)
     var dockMenu: (() -> NSMenu)?
+    /// 머리 줄 🔍: 파일 이름으로 찾기(⇧⌘O)
+    var onFindFile: (() -> Void)?
 
     private let header = FilesHeaderView()
     private let outline = FilesOutlineView()
@@ -156,6 +158,7 @@ final class FilesToolController: NSViewController, ToolContent, NSOutlineViewDat
         root.color = TermAppearance.chrome
 
         header.onCollapseAll = { [weak self] in self?.collapseAll() }
+        header.onSearch = { [weak self] in self?.onFindFile?() }
         header.menuProvider = { [weak self] in self?.dockMenu?() }
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
@@ -287,6 +290,8 @@ final class FilesToolController: NSViewController, ToolContent, NSOutlineViewDat
     }
 
     private var current: FilesRoot? { root.map { FilesRoot(path: $0, isGit: isGit) } }
+    /// 지금 트리의 루트(없으면 nil)
+    var currentRoot: FilesRoot? { current }
 
     /// 포커스 화면에 맞춰 루트를 정한다. 같은 루트면 아무것도 다시 만들지 않는다(펼침·스크롤·고른 줄 그대로).
     private func updateRoot(force: Bool = false) {
@@ -998,11 +1003,13 @@ final class FileCellView: NSTableCellView {
 /// files 머리 줄: 루트 폴더 이름 · 바뀐 수(브랜치는 툴팁), 오른쪽에 모두 접기. 오른쪽 클릭 = 옮기기·숨기기.
 final class FilesHeaderView: NSView {
     var onCollapseAll: (() -> Void)?
+    var onSearch: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
 
     private let title = NSTextField(labelWithString: "files")
     private let changes = NSTextField(labelWithString: "")
     private let collapse = NSButton()
+    private let search = NSButton()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1016,7 +1023,12 @@ final class FilesHeaderView: NSView {
         collapse.toolTip = "모두 접기"
         collapse.target = self
         collapse.action = #selector(collapseAll)
-        for view in [title, changes, collapse] as [NSView] {
+        search.isBordered = false
+        search.contentTintColor = TermAppearance.textSecondary
+        search.toolTip = "파일 이름으로 찾기 (⇧⌘O · 트리에서 ⌘F)"
+        search.target = self
+        search.action = #selector(searchClicked)
+        for view in [title, changes, search, collapse] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -1028,7 +1040,10 @@ final class FilesHeaderView: NSView {
             title.centerYAnchor.constraint(equalTo: centerYAnchor),
             changes.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: TermAppearance.scaled(Space.sm)),
             changes.centerYAnchor.constraint(equalTo: centerYAnchor),
-            collapse.leadingAnchor.constraint(equalTo: changes.trailingAnchor, constant: 8),
+            search.leadingAnchor.constraint(equalTo: changes.trailingAnchor, constant: 8),
+            search.centerYAnchor.constraint(equalTo: centerYAnchor),
+            search.widthAnchor.constraint(equalToConstant: 20),
+            collapse.leadingAnchor.constraint(equalTo: search.trailingAnchor, constant: 2),
             collapse.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             collapse.centerYAnchor.constraint(equalTo: centerYAnchor),
             collapse.widthAnchor.constraint(equalToConstant: 20),
@@ -1048,6 +1063,8 @@ final class FilesHeaderView: NSView {
         changes.font = TermAppearance.scaledUIFont(TypeSize.caption)
         collapse.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: "모두 접기")?
             .withSymbolConfiguration(.init(pointSize: TermAppearance.scaled(10), weight: .medium))
+        search.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "파일 이름으로 찾기")?
+            .withSymbolConfiguration(.init(pointSize: TermAppearance.scaled(10), weight: .medium))
     }
 
     func update(name: String?, branch value: String?, changes count: Int, isGit: Bool) {
@@ -1057,9 +1074,11 @@ final class FilesHeaderView: NSView {
         changes.toolTip = count > 0 ? "바뀐 파일 \(count)개" : nil
         changes.isHidden = count == 0
         collapse.isHidden = name == nil
+        search.isHidden = name == nil
     }
 
     @objc private func collapseAll() { onCollapseAll?() }
+    @objc private func searchClicked() { onSearch?() }
 
     override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
 }

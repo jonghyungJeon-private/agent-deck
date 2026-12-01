@@ -291,6 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         addAction(navigate, "선언으로 이동", "goto-declaration", "b")
         addAction(navigate, "사용 위치 찾기", "find-usages", String(UnicodeScalar(NSF7FunctionKey)!), [.option])
         addAction(navigate, "심볼로 이동…", "goto-symbol", "o")
+        addAction(navigate, "파일로 이동…", "goto-file", "o", [.command, .shift])
         navigate.addItem(.separator())
         addAction(navigate, "뒤로", "nav-back", "[")
         addAction(navigate, "앞으로", "nav-forward", "]")
@@ -399,6 +400,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ShortcutKey(48, [.control, .shift]): "previous-tab",
             // 도구 창(⌘⇧E files, ⌘⇧S spaces)과 하위 에이전트 칸(⌘⇧A)
             ShortcutKey(14, [.command, .shift]): "tool-toggle:files",
+            // 파일 이름으로 찾기(⇧⌘O — files 트리에 포커스가 있으면 ⌘F 도)
+            ShortcutKey(31, [.command, .shift]): "goto-file",
             ShortcutKey(0, [.command, .shift]): "agent-panes-toggle",
             // 글자 크기(⌘+ ⌘= ⌘− ⌘0, 터미널·편집기 전체)
             ShortcutKey(24, .command): "font:bigger",
@@ -485,6 +488,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if ShortcutKey(event.keyCode, event.modifierFlags) == ShortcutKey(9, [.command, .shift]), !scratchFocused,
                self.model.host?.focusedEditor?.canPreview == true {
                 self.model.perform("markdown-preview")
+                return nil
+            }
+            // files 트리에 포커스: ⌘F 는 터미널 찾기가 아니라 파일 이름 찾기
+            if ShortcutKey(event.keyCode, event.modifierFlags) == ShortcutKey(3, .command), self.toolWindows?.filesHaveFocus == true {
+                self.perform("goto-file")
                 return nil
             }
             guard let action = Self.shortcuts[ShortcutKey(event.keyCode, event.modifierFlags)] else { return event }
@@ -1064,7 +1072,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// 이동 시험 명령. 다루면 true.
-    ///   goto [<줄>:<열>] | usages [<줄>:<열>] | symbol <찾을 글> | popup | popup-key <up|down|enter|esc>
+    ///   goto [<줄>:<열>] | usages [<줄>:<열>] | symbol <찾을 글> | file [<찾을 글>] | popup | popup-key <up|down|enter|esc>
     ///   cmd-click <줄>:<열> | cmd-hover <줄>:<열>(⌘ 누른 채 마우스 올림, 밑줄 확인) | nav-back | nav-forward | nav-state
     ///   index-state | index-build <루트>(색인 시간·메모리)
     private func debugNavigation(command: String, argument: String) -> Bool {
@@ -1098,6 +1106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             navigator.findUsages()
         case "symbol":
             navigator.gotoSymbol()
+            if let popup = navigator.popup, !argument.isEmpty {
+                popup.field.stringValue = argument
+                popup.onQuery?(argument)
+            }
+        case "file":
+            // file [<찾을 글>]: ⇧⌘O 와 같다
+            navigator.gotoFile()
             if let popup = navigator.popup, !argument.isEmpty {
                 popup.field.stringValue = argument
                 popup.onQuery?(argument)

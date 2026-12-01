@@ -1806,6 +1806,7 @@ final class TermModel: ObservableObject {
         case "goto-declaration": host?.navigator.gotoDeclaration()
         case "find-usages": host?.navigator.findUsages()
         case "goto-symbol": host?.navigator.gotoSymbol()
+        case "goto-file": host?.navigator.gotoFile()
         case "nav-back": host?.navigator.back()
         case "nav-forward": host?.navigator.forward()
         case "focus": if let direction = parts.dropFirst().first.flatMap({ Direction(rawValue: $0) }) { moveFocus(direction) }

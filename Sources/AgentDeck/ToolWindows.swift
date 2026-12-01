@@ -72,6 +72,15 @@ final class ToolWindowsController: NSObject {
         files.onOpenFiles = { [weak model] paths in model?.openFromTree(paths: paths) }
         files.onOpenFileInTab = { [weak model] path in model?.openFile(path) }
         files.onOpenFileSplit = { [weak model] path, axis in model?.openFile(path, split: axis) }
+        // 파일 이름으로 찾기(머리 줄 🔍·⇧⌘O): files 도구가 보이면 트리의 루트에서 찾는다
+        files.onFindFile = { [weak self] in
+            guard let self else { return }
+            self.host.navigator.gotoFile(root: self.files.currentRoot)
+        }
+        host.navigator.visibleFilesRoot = { [weak self] in
+            guard let self, self.layout.isVisible(.files) else { return nil }
+            return self.files.currentRoot
+        }
         // browser 도구: 고른 세션의 브라우저(보는 곳이 "세션 창 안"인 세션) — 칸은 BrowserWindows 가 들고 있다
         model.browserWindows.revealDock = { [weak self] in self?.reveal(.browser) }
         model.browserWindows.dockVisible = { [weak self] in self?.layout.isBrowserShown == true }
@@ -887,6 +896,9 @@ final class ToolWindowsController: NSObject {
             focusTerminal()
         }
     }
+
+    /// files 트리(도구 창 안)가 키보드를 받고 있는지
+    var filesHaveFocus: Bool { ownsFirstResponder(.files) }
 
     private func ownsFirstResponder(_ tool: ToolID) -> Bool {
         guard let responder = split.view.window?.firstResponder as? NSView else { return false }
