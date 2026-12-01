@@ -35,6 +35,15 @@ final class CollapsedShelfView: NSView, NSViewToolTipOwner {
 
     override var isFlipped: Bool { true }
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        // macOS 14 부터 뷰는 기본으로 bounds 밖까지 그린다(clipsToBounds = false). 그러면 높이 0 인 이 줄도 받은 dirtyRect(분할 화면 자리까지)를
+        // 바탕색으로 칠해, 위에 놓인 이 뷰가 터미널을 모두 가린다(0.12.6: 화면이 아예 안 보임). 칩 줄은 제 자리 안에만 그린다.
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     func update(_ chips: [Chip]) {
         guard chips != self.chips else { return }
         self.chips = chips
@@ -136,7 +145,7 @@ final class CollapsedShelfView: NSView, NSViewToolTipOwner {
 
     override func draw(_ dirtyRect: NSRect) {
         TermAppearance.background.setFill()
-        dirtyRect.fill()
+        bounds.intersection(dirtyRect).fill()
         guard !chips.isEmpty else { return }
         // 위 경계선(분할 화면과 칩 줄을 가른다)
         TermAppearance.border.setFill()
