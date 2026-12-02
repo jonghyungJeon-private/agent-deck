@@ -147,9 +147,10 @@ public enum HookHandler {
             try sessionStart(event, context: context, store: store, reservations: reservations)
         }
         guard var record = store.load(event.session_id), record.endedAt == nil else { return }
-        // 오래 기다림 알림(입력 없이 약 60초)은 작업 중을 쉬는 중으로 바로잡는다(Esc 로 멈추면 Stop 이 오지 않는다).
-        // 권한·질문 대기는 더 구체적이므로 덮지 않는다.
-        if state == "idle", record.state == "waiting" { return }
+        // 오래 기다림 알림(입력 없이 약 60초)은 작업 중을 쉬는 중으로 바로잡을 때만 쓴다(Esc 로 멈추면 Stop 이 오지 않는다).
+        // 응답을 마친 뒤에도 오므로 완료·오류·대기는 덮지 않는다: 덮으면 아직 보지 않은 완료가 "쉬는 중"이 되어
+        // 배지가 사라지고, 쉬는 세션 자동 접기가 결과를 보기도 전에 그 화면을 접는다.
+        if state == "idle", record.state != "working" { return }
         record.state = state
         record.stateAt = context.now
         record.stateMessage = message.map { String($0.prefix(200)) }

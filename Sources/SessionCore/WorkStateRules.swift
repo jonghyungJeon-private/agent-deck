@@ -18,9 +18,11 @@ public enum WorkStateRules {
     }
 
     /// 지금 상태(번호·시각)를 이미 확인했는가. 같은 초에 새로 온 완료도 번호가 다르면 확인 전이다.
+    /// 번호만 보지 않고 시각도 본다: /exit 로 기록이 지워진 뒤 같은 대화를 이어 열면(세션 다시 시작 포함) 번호가 1부터
+    /// 다시 붙으므로, 확인한 것보다 늦은 완료는 번호가 작아도 확인 전이다(아니면 보지도 않은 완료가 쉬는 중으로 보이고 접힌다).
     public static func isSeen(_ seen: Seen?, seq: Int?, at: Date) -> Bool {
         guard let seen else { return false }
-        if let seq, let seenSeq = seen.seq { return seenSeq >= seq }
+        if let seq, let seenSeq = seen.seq { return seenSeq >= seq && seen.at >= at }
         return seen.at >= at
     }
 

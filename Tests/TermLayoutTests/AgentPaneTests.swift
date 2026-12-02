@@ -196,6 +196,17 @@ final class AgentPaneTests: XCTestCase {
         XCTAssertEqual(ws.tabs[0].focused, "A")
         XCTAssertTrue(ws.numberShortcut(1))
         XCTAssertEqual(ws.tabs[0].focused, "B")
+        // 보고 있는 세션 칸: 하위 칸에 포커스가 있어도 부모가 같은 탭에 보이면 부모
+        ws.tabs[0].focused = a1
+        XCTAssertEqual(ws.watchedSessionPane, "A")
+        ws.tabs[0].zoomed = true // 하위 칸만 크게 보면 부모는 안 보인다
+        XCTAssertNil(ws.watchedSessionPane)
+        ws.tabs[0].zoomed = false
+        ws.tabs[0].collapsed = ["A"]
+        XCTAssertNil(ws.watchedSessionPane)
+        ws.tabs[0].collapsed = []
+        ws.tabs[0].focused = "B"
+        XCTAssertEqual(ws.watchedSessionPane, "B")
         // 하위 칸에 포커스가 있으면 그 부모의 다음 세션으로
         ws.tabs[0].focused = a1
         XCTAssertTrue(ws.numberShortcut(1))

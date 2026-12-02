@@ -777,8 +777,8 @@ final class AgentCliTests: XCTestCase {
         XCTAssertEqual(SeenStore.load(from: url), seen)
         // 앱과 같은 판단: 번호가 같거나 작으면 본 것, 새 번호면 아직
         let loaded = SeenStore.load(from: url)["s1"]
-        XCTAssertTrue(WorkStateRules.isSeen(loaded, seq: 4, at: Date()))
-        XCTAssertFalse(WorkStateRules.isSeen(loaded, seq: 5, at: Date()))
+        XCTAssertTrue(WorkStateRules.isSeen(loaded, seq: 4, at: Date(timeIntervalSince1970: 1000)))
+        XCTAssertFalse(WorkStateRules.isSeen(loaded, seq: 5, at: Date(timeIntervalSince1970: 1000)))
     }
 }
 

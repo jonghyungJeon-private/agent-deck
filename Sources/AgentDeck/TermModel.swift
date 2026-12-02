@@ -520,6 +520,11 @@ final class TermModel: ObservableObject {
         updates.start()
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
                                                queue: .main) { [weak self] _ in self?.markSeen() }
+        // 별도 브라우저 창에서 세션 창으로 돌아옴
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil,
+                                               queue: .main) { [weak self] note in
+            if let self, note.object as? NSWindow === self.host?.view.window { self.markSeen() }
+        }
         if let data = try? Data(contentsOf: Self.layoutURL),
            let saved = try? JSONDecoder().decode(Workspace.self, from: data) {
             workspace = saved
@@ -966,9 +971,17 @@ final class TermModel: ObservableObject {
     /// 꺼진 화면 대화 파일에서 읽은 제목(세션당 한 번만 읽는다 — 매번 읽으면 2초마다 최대 16MB 를 읽게 된다). worker 전용.
     private var dormantTitles: [String: String?] = [:]
 
-    /// 지금 보고 있는 화면의 "완료"는 확인한 것으로 친다(앱이 앞에 있을 때만)
+    /// 사람이 지금 보고 있는 세션 칸: 앱이 앞에 있고 세션 창이 주 창(별도 브라우저 창을 보고 있지 않음)이며 보이고,
+    /// 포커스 칸의 세션 칸이 지금 탭에 보일 때(Workspace.watchedSessionPane)
+    var watchedSessionId: String? {
+        guard NSApp.isActive, let window = host?.view.window, window.isMainWindow, window.isVisible, !window.isMiniaturized
+        else { return nil }
+        return workspace.watchedSessionPane
+    }
+
+    /// 지금 보고 있는 화면의 "완료"는 확인한 것으로 친다(watchedSessionId)
     func markSeen() {
-        guard NSApp.isActive, let id = focusedSessionId, let row = realRows.first(where: { $0.id == id }), row.status == .done,
+        guard let id = watchedSessionId, let row = realRows.first(where: { $0.id == id }), row.status == .done,
               let sid = row.statusSessionId, let at = row.statusAt,
               !WorkStateRules.isSeen(seenDone[sid], seq: row.statusSeq, at: at)
         else { return }
@@ -988,7 +1001,7 @@ final class TermModel: ObservableObject {
             guard notified[sid] != key else { continue }
             notified[sid] = key
             guard notifyPrimed else { continue }
-            let watching = NSApp.isActive && row.id == focusedSessionId
+            let watching = row.id == watchedSessionId
             guard !watching, let label = row.status.label else { continue }
             if AgentDeckEnv.isOn("DEBUG") { // 시험: 알림을 끈 채(NO_NOTIFY) 무엇을 알렸을지 찍는다
                 print("notify \(label) · \(row.name) pane=\(row.id.prefix(4)) key=\(key)")
@@ -1163,6 +1176,7 @@ final class TermModel: ObservableObject {
         // 펼쳐진 화면(칩·모두 펼치기·목록에서 고름)은 상태가 바뀔 때까지 자동으로 다시 접지 않는다
         let wasCollapsed = Set(before.tabs.flatMap(\.collapsed)).subtracting(next.tabs.flatMap(\.collapsed))
         collapsePolicy.expandedByUser(wasCollapsed.filter(next.allPanes.contains).sorted())
+        collapsePolicy.focusChanged(Set(before.tabs.map(\.focused)).symmetricDifference(next.tabs.map(\.focused)))
         workspace = next
         if before.selectedTab?.focused != next.selectedTab?.focused, let id = next.selectedTab?.focused {
             paneRecent[id] = Date()

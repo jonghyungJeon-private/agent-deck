@@ -91,12 +91,19 @@ final class HookStatusTests: XCTestCase {
         XCTAssertEqual(store.load(id)?.state, "done")
         try send(["hook_event_name": "Notification", "notification_type": "auth_success"])
         XCTAssertEqual(store.load(id)?.state, "done") // 상관없는 알림은 무시
+        // 응답을 마친 뒤 오는 오래 기다림 알림은 완료를 덮지 않는다(보지 않은 완료가 쉬는 중이 되어 자동으로 접히지 않게)
+        let doneSeq = store.load(id)?.stateSeq
+        try send(["hook_event_name": "Notification", "notification_type": "idle_prompt"])
+        XCTAssertEqual(store.load(id)?.state, "done")
+        XCTAssertEqual(store.load(id)?.stateSeq, doneSeq)
         try send(["hook_event_name": "UserPromptSubmit"])
         try send(["hook_event_name": "Notification", "notification_type": "idle_prompt"])
         XCTAssertEqual(store.load(id)?.state, "idle") // Esc 로 멈춘 작업 중은 쉬는 중으로 바로잡는다
         try send(["hook_event_name": "StopFailure", "error": "rate_limit"])
         XCTAssertEqual(store.load(id)?.state, "error")
         XCTAssertEqual(store.load(id)?.stateMessage, "rate_limit")
+        try send(["hook_event_name": "Notification", "notification_type": "idle_prompt"])
+        XCTAssertEqual(store.load(id)?.state, "error") // 오류도 덮지 않는다
     }
 }
 
@@ -188,6 +195,9 @@ final class WorkStateRulesTests: XCTestCase {
         XCTAssertEqual(WorkStateRules.effective(state: "done", at: at, seq: 3, transcriptModifiedAt: nil, seen: seen), "idle")
         XCTAssertEqual(WorkStateRules.effective(state: "done", at: at, seq: 5, transcriptModifiedAt: nil, seen: seen), "done")
         XCTAssertEqual(WorkStateRules.effective(state: "done", at: at, seq: 5, transcriptModifiedAt: nil, seen: nil), "done")
+        // /exit 뒤 이어 열어 번호가 1부터 다시 붙어도, 확인한 것보다 늦은 완료는 확인 전이다
+        XCTAssertEqual(WorkStateRules.effective(state: "done", at: at.addingTimeInterval(30), seq: 2, transcriptModifiedAt: nil,
+                                                seen: seen), "done")
         // 번호가 없으면(예전 기록) 시각으로
         let oldSeen = WorkStateRules.Seen(seq: nil, at: at)
         XCTAssertEqual(WorkStateRules.effective(state: "done", at: at, transcriptModifiedAt: nil, seen: oldSeen), "idle")

@@ -161,6 +161,19 @@ final class PaneCollapseTests: XCTestCase {
         XCTAssertTrue(policy.apply(to: &w, activity: ["B": .idle], now: start.addingTimeInterval(30)))
     }
 
+    func testFocusVisitBetweenPollsRestartsGrace() {
+        var policy = PaneCollapsePolicy(autoCollapse: true, grace: 10)
+        var w = workspace(focused: "A")
+        let start = Date()
+        policy.apply(to: &w, activity: ["B": .idle], now: start)
+        // 목록을 받는 사이에 B 를 잠깐 보고 A 로 돌아옴(apply 는 둘 다 A 포커스로만 본다)
+        policy.focusChanged(["A", "B"])
+        policy.focusChanged(["A", "B"])
+        XCTAssertFalse(policy.apply(to: &w, activity: ["B": .idle], now: start.addingTimeInterval(9)))
+        XCTAssertFalse(policy.apply(to: &w, activity: ["B": .idle], now: start.addingTimeInterval(18)))
+        XCTAssertTrue(policy.apply(to: &w, activity: ["B": .idle], now: start.addingTimeInterval(19)))
+    }
+
     func testUserExpandedStaysUntilStatusChanges() {
         var policy = PaneCollapsePolicy(autoCollapse: true, grace: 0)
         var w = workspace(collapsed: ["B"])

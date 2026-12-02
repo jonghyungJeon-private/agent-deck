@@ -747,6 +747,14 @@ public struct Workspace: Codable, Equatable {
     /// 탭 제목·아이콘·상태·창 제목·세션 전환기가 하위 에이전트 칸을 세션처럼 보이지 않게 이 값을 쓴다.
     public func sessionPane(of pane: String) -> String { agentPanes[pane]?.ownerPaneID ?? pane }
 
+    /// 지금 탭에서 보이는 포커스 세션 칸: 하위 에이전트 칸에 포커스가 있으면 그 부모 칸이 같은 탭에 보일 때만(다른 탭·접힘·크게 보기면 없음).
+    /// "완료를 봤다"·"보고 있으니 알리지 않는다"는 이것으로 판단한다 — 하위 칸만 보면서 부모의 결과까지 본 것으로 치지 않게.
+    public var watchedSessionPane: String? {
+        guard let tab = selectedTab else { return nil }
+        let id = sessionPane(of: tab.focused)
+        return tab.visibleRoot.panes.contains(id) ? id : nil
+    }
+
     /// 그 탭에 있는 하위 에이전트 칸(나무 순서). 부모를 주면 그 부모의 칸만.
     public func agentPanes(in tab: TabState, owner: String? = nil) -> [String] {
         tab.root.panes.filter { id in

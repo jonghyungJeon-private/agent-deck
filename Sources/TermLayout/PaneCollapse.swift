@@ -104,6 +104,11 @@ public struct PaneCollapsePolicy {
         ids.forEach { idleSince[$0] = nil }
     }
 
+    /// 포커스가 들어오거나 나간 화면: 쉬는 시간을 처음부터 잰다(목록을 받는 사이에 잠깐 보고 떠난 화면이 떠나자마자 접히지 않게)
+    public mutating func focusChanged(_ ids: Set<String>) {
+        ids.forEach { idleSince[$0] = nil }
+    }
+
     /// 상태를 보고 접고 편다. 바뀌었으면 true. 처음 부를 때는 상태만 기억한다(켤 때 배치가 바로 바뀌지 않게 — 자동 접기는 grace 뒤에).
     @discardableResult
     public mutating func apply(to workspace: inout Workspace, activity: [String: CollapseActivity], now: Date = Date()) -> Bool {
