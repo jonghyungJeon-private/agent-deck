@@ -17,8 +17,13 @@ public struct AgentCursor: Decodable, Equatable, Sendable {
     public var name: String?
     /// press: 키, scroll: 방향
     public var key: String?
+    /// 앞 자리에서 여기까지 미끄러지는 시간(ms). abx 가 거리로 정하고 그만큼 기다린 뒤 단계를 한다(없으면 칸이 정한다)
+    public var ms: Double?
+    /// 페이지가 보여 주지 않는 곳에서 하는 단계(화면 밖·아직 안 생긴 요소·들여다볼 수 없는 프레임): x, y 는 보이는 곳 중 가장 가까운 자리
+    public var offscreen: Bool?
 
-    public init(seq: Int, t: Double, targetId: String, x: Double, y: Double, kind: String, name: String? = nil, key: String? = nil) {
+    public init(seq: Int, t: Double, targetId: String, x: Double, y: Double, kind: String, name: String? = nil, key: String? = nil,
+                ms: Double? = nil, offscreen: Bool? = nil) {
         self.seq = seq
         self.t = t
         self.targetId = targetId
@@ -27,6 +32,8 @@ public struct AgentCursor: Decodable, Equatable, Sendable {
         self.kind = kind
         self.name = name
         self.key = key
+        self.ms = ms
+        self.offscreen = offscreen
     }
 
     public static func read(_ url: URL) -> AgentCursor? {
@@ -35,10 +42,20 @@ public struct AgentCursor: Decodable, Equatable, Sendable {
     }
 
     /// 누르는 동작(도착하면 퍼지는 원)
-    public var presses: Bool { ["click", "dblclick", "check", "uncheck", "select"].contains(kind) }
+    public var presses: Bool { Self.pressing.contains(kind) }
+    private static let pressing: Set<String> = ["click", "dblclick", "check", "uncheck", "select", "download", "mousedown"]
+    /// 도착해서 누르는 횟수(더블클릭은 두 번)
+    public var pressCount: Int { kind == "dblclick" ? 2 : presses ? 1 : 0 }
 
-    /// 이름표: "클릭 · 위클리카", "입력 · 검색어", "Enter 키"
+    /// 이름이 이보다 길면 끝을 줄인다(이름표는 두 줄까지 접힌다)
+    public static let nameLimit = 60
+
+    /// 이름표: "클릭 · 위클리카", "입력 · 검색어", "Enter 키". 화면 밖에서 하는 단계는 "(화면 밖)"을 붙인다.
     public var label: String {
+        offscreen == true ? baseLabel + " (화면 밖)" : baseLabel
+    }
+
+    private var baseLabel: String {
         let verb: String
         switch kind {
         case "click": verb = "클릭"
@@ -50,6 +67,13 @@ public struct AgentCursor: Decodable, Equatable, Sendable {
         case "uncheck": verb = "체크 해제"
         case "focus": verb = "포커스"
         case "drag": verb = "끌기"
+        case "drop": verb = "놓기"
+        case "upload": verb = "파일 올리기"
+        case "download": verb = "내려받기"
+        case "scrollintoview": verb = "스크롤"
+        case "move": verb = "이동"
+        case "mousedown": verb = "누르기"
+        case "mouseup": verb = "떼기"
         case "press": return [key ?? "", "키"].filter { !$0.isEmpty }.joined(separator: " ")
         case "scroll":
             let dir = ["down": "아래로", "up": "위로", "left": "왼쪽으로", "right": "오른쪽으로"][key ?? ""] ?? ""
@@ -57,7 +81,8 @@ public struct AgentCursor: Decodable, Equatable, Sendable {
         default: verb = kind
         }
         guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return verb }
-        return "\(verb) · \(name.count > 24 ? String(name.prefix(23)) + "…" : name)"
+        let short = name.count > Self.nameLimit ? String(name.prefix(Self.nameLimit - 1)) + "…" : name
+        return "\(verb) · \(short.replacingOccurrences(of: "\n", with: " "))"
     }
 }
 

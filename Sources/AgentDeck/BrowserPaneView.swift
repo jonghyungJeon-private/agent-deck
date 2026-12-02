@@ -1119,7 +1119,11 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
     private let labelBack = CALayer()
     private let labelText = CATextLayer()
     private var cursorCSS: CGPoint?
-    private var cursorHide: DispatchWorkItem?
+    /// 이름표 크기(바탕 포함) — 칸 크기가 바뀌면 같은 크기로 다시 놓는다
+    private var labelSize: CGSize = .zero
+    private var labelFade: DispatchWorkItem?
+    /// 미끄러지는 길이 휘는 쪽(번갈아)
+    private var glideSide: CGFloat = 1
 
     /// AI 가 쓰는 동안의 표시(ego-browser 처럼 화면 전체로): 또렷한 초록 테두리 하나. 번지는 빛·숨 쉬기·떠 있는 알약은 없다 —
     /// 누가 쥐었는지는 머리 줄 알약이 말하고, 화면에는 가만한 테두리만 둔다(제어가 바뀔 때 한 번 서서히 나타나거나 사라진다).
@@ -1234,53 +1238,131 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
         labelBack.shadowOpacity = 0.3
         labelBack.shadowRadius = 2
         labelText.alignmentMode = .left
-        labelText.truncationMode = .end
+        labelText.isWrapped = true // 두 줄까지(넘치는 글은 labelLayout 이 줄인다)
         labelBack.addSublayer(labelText)
         cursorLayer.addSublayer(labelBack)
         cursorLayer.addSublayer(arrowLayer)
         layer?.addSublayer(cursorLayer)
     }
 
-    /// AI 가 이제 하려는 단계: 그 자리로 커서를 옮기고(처음이면 바로 그 자리에) 이름표를 붙인다. 누르는 동작은 도착할 때 원이 퍼진다.
-    /// 그림이 아직 없어 놓을 자리를 모르면 false
+    /// AI 가 이제 하려는 단계: 그 자리로 커서를 옮기고(처음이면 바로 그 자리에) 이름표를 붙인다.
+    /// 사람이 마우스를 옮기듯 살짝 휜 길로, 빨리 출발해 천천히 닿는다(시간은 abx 가 거리로 정한 ms — 그만큼 기다렸다 단계를 한다).
+    /// 누르는 동작은 닿을 때 화살표가 눌리고 원이 퍼진다(더블클릭은 두 번). 화살표는 AI 가 쥐고 있는 동안 남고(setControl 이 거둔다),
+    /// 이름표만 잠시 뒤 걷힌다. 그림이 아직 없어 놓을 자리를 모르면 false
     @discardableResult
     func showCursor(_ cursor: AgentCursor) -> Bool {
         let css = CGPoint(x: cursor.x, y: cursor.y)
         guard let point = transform(imageViewport).viewPoint(css) else { return false }
         let appearing = cursorCSS == nil || cursorLayer.opacity == 0
+        // 지금 그려진 자리(미끄러지는 중이면 그 중간)에서 출발한다
+        let from = cursorLayer.presentation()?.position ?? cursorLayer.position
         cursorCSS = css
         let scale = window?.backingScaleFactor ?? 2
         let font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.row), weight: .semibold)
-        let text = cursor.label
-        var size = (text as NSString).size(withAttributes: [.font: font])
-        // 이름표(바탕 포함)는 240pt 까지, 칸 안쪽 8pt 를 넘지 않게
-        size.width = min(size.width, 240 - 16, max(24, bounds.width - 16 - 16))
-        // 이름표는 커서 오른쪽 아래 — 칸 끝에 닿으면 왼쪽·위로 뒤집는다
-        let labelWidth = ceil(size.width) + 16, labelHeight = ceil(size.height) + 8
-        let labelX: CGFloat = point.x + 14 + labelWidth + 8 > bounds.maxX ? -labelWidth - 4 : 14
-        let labelY: CGFloat = point.y + 22 + labelHeight + 8 > bounds.maxY ? -labelHeight - 6 : 22
+        let text = NSAttributedString(string: cursor.label, attributes: [.font: font,
+                                                                          .foregroundColor: TermAppearance.onAgent.resolved(effectiveAppearance)])
+        let layout = Self.labelLayout(text, maxWidth: max(40, min(TermAppearance.scaled(360), bounds.width - 32)))
+        labelSize = layout.size
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        labelText.string = NSAttributedString(string: text, attributes: [.font: font,
-                                                                         .foregroundColor: TermAppearance.onAgent.resolved(effectiveAppearance)])
+        labelText.string = layout.text
         labelText.contentsScale = scale
-        labelText.frame = CGRect(x: 8, y: 4, width: ceil(size.width), height: ceil(size.height))
-        labelBack.frame = CGRect(x: labelX, y: labelY, width: labelWidth, height: labelHeight)
+        labelText.frame = CGRect(x: 8, y: 4, width: labelSize.width - 16, height: labelSize.height - 8)
+        labelBack.opacity = 1
         arrowLayer.contentsScale = scale
-        if appearing { cursorLayer.position = point }
-        CATransaction.commit()
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(reduceMotion ? 0 : appearing ? 0.15 : 0.25)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+        arrowLayer.opacity = cursor.offscreen == true ? 0.6 : 1 // 보이지 않는 곳의 단계: 가장 가까운 자리에서 흐리게
+        cursorLayer.removeAnimation(forKey: "glide")
         cursorLayer.position = point
+        placeLabel(at: point)
+        CATransaction.commit()
+        let glide = reduceMotion || appearing ? 0 : min(1, max(0.12, (cursor.ms ?? 250) / 1000))
+        let dx = point.x - from.x, dy = point.y - from.y, distance = hypot(dx, dy)
+        if glide > 0, distance > 1 {
+            // 손목이 그리는 듯 살짝 휜 길: 가운데에서 옆으로 거리의 8%(최대 36pt), 휘는 쪽은 번갈아
+            glideSide = -glideSide
+            let bend = min(36, distance * 0.08) * glideSide
+            let control = CGPoint(x: (from.x + point.x) / 2 - dy / distance * bend, y: (from.y + point.y) / 2 + dx / distance * bend)
+            let path = CGMutablePath()
+            path.move(to: from)
+            path.addQuadCurve(to: point, control: control)
+            let move = CAKeyframeAnimation(keyPath: "position")
+            move.path = path
+            move.duration = glide
+            move.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.0, 0.15, 1.0)
+            cursorLayer.add(move, forKey: "glide")
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(reduceMotion ? 0 : 0.15)
         cursorLayer.opacity = 1
         CATransaction.commit()
-        if cursor.presses, !reduceMotion { pulse(after: appearing ? 0.1 : 0.25) }
-        cursorHide?.cancel()
-        let hide = DispatchWorkItem { [weak self] in self?.hideCursor(animated: true) }
-        cursorHide = hide
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: hide)
+        if cursor.pressCount > 0, !reduceMotion {
+            let arrive = appearing ? 0.1 : distance > 1 ? glide : 0
+            for i in 0..<cursor.pressCount { press(after: arrive + Double(i) * 0.14) }
+        }
+        // 이름표는 단계를 다 보인 뒤 걷힌다(다음 단계가 오면 새 이름표)
+        labelFade?.cancel()
+        let fade = DispatchWorkItem { [weak self] in
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.4)
+            self?.labelBack.opacity = 0
+            CATransaction.commit()
+        }
+        labelFade = fade
+        DispatchQueue.main.asyncAfter(deadline: .now() + glide + 2.5, execute: fade)
         return true
+    }
+
+    /// 이름표 글과 크기(바탕 포함): 두 줄까지 접고, 넘치면 둘째 줄 끝을 "…"로 줄인다. CATextLayer 가 쓰는 CoreText 로 재서
+    /// 그릴 때와 같은 폭에서 줄이 나뉜다(CATextLayer 의 줄임은 접힌 글에서 넘치는 줄을 통째로 버려서 직접 줄인다).
+    static func labelLayout(_ text: NSAttributedString, maxWidth: CGFloat) -> (text: NSAttributedString, size: CGSize) {
+        let attributes = text.length > 0 ? text.attributes(at: 0, effectiveRange: nil) : [:]
+        let unbounded = CGFloat.greatestFiniteMagnitude
+        // 두 줄 높이: 같은 속성의 두 줄(한글 글꼴로 그려지면 시스템 글꼴보다 줄이 높다)
+        let two = CTFramesetterSuggestFrameSizeWithConstraints(
+            CTFramesetterCreateWithAttributedString(NSAttributedString(string: "가A\n가A", attributes: attributes)),
+            CFRange(location: 0, length: 0), nil, CGSize(width: unbounded, height: unbounded), nil).height
+        func fit(_ t: NSAttributedString) -> (size: CGSize, all: Bool) {
+            var range = CFRange()
+            let size = CTFramesetterSuggestFrameSizeWithConstraints(CTFramesetterCreateWithAttributedString(t), CFRange(location: 0, length: 0), nil,
+                                                                    CGSize(width: maxWidth, height: ceil(two) + 1), &range)
+            return (size, range.length >= t.length)
+        }
+        var shown = text
+        var measured = fit(text)
+        if !measured.all {
+            let string = text.string as NSString
+            var keep = string.length
+            repeat {
+                keep -= max(1, keep / 20)
+                let cut = string.substring(to: string.rangeOfComposedCharacterSequence(at: max(0, keep)).location)
+                shown = NSAttributedString(string: cut.trimmingCharacters(in: .whitespaces) + "…", attributes: attributes)
+                measured = fit(shown)
+            } while !measured.all && keep > 1
+        }
+        // 반올림 여유 1pt — 꼭 맞는 폭이면 CATextLayer 가 마지막 글자를 줄인다
+        let size = CGSize(width: min(maxWidth, ceil(measured.size.width) + 1) + 16, height: ceil(min(measured.size.height, two)) + 1 + 8)
+        return (shown, size)
+    }
+
+    /// 이름표 자리: 커서 오른쪽 아래, 칸 끝에 닿으면 왼쪽·위로 뒤집고, 그래도 넘치면 칸 안쪽으로 민다(잘리지 않게)
+    private func placeLabel(at point: CGPoint) {
+        let w = labelSize.width, h = labelSize.height, pad: CGFloat = 4
+        var x = point.x + 14 + w + pad > bounds.maxX ? point.x - w - 4 : point.x + 14
+        var y = point.y + 22 + h + pad > bounds.maxY ? point.y - h - 6 : point.y + 22
+        x = max(bounds.minX + pad, min(x, bounds.maxX - w - pad))
+        y = max(bounds.minY + pad, min(y, bounds.maxY - h - pad))
+        labelBack.frame = CGRect(x: x - point.x, y: y - point.y, width: w, height: h)
+    }
+
+    /// 누름: 화살표가 잠깐 작아졌다 돌아오고, 끝에서 원이 퍼진다
+    private func press(after delay: CFTimeInterval) {
+        let squeeze = CAKeyframeAnimation(keyPath: "transform.scale")
+        squeeze.values = [1, 0.8, 1]
+        squeeze.keyTimes = [0, 0.4, 1]
+        squeeze.duration = 0.14
+        squeeze.beginTime = CACurrentMediaTime() + delay
+        arrowLayer.add(squeeze, forKey: "press-\(delay)")
+        pulse(after: delay)
     }
 
     /// 누를 때 끝에서 퍼지는 원
@@ -1308,8 +1390,8 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
     }
 
     func hideCursor(animated: Bool = false) {
-        cursorHide?.cancel()
-        cursorHide = nil
+        labelFade?.cancel()
+        labelFade = nil
         CATransaction.begin()
         if animated { CATransaction.setAnimationDuration(0.4) } else { CATransaction.setDisableActions(true) }
         cursorLayer.opacity = 0
@@ -1375,7 +1457,11 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
             bezelLayer.isHidden = true
         }
         // 칸 크기가 바뀌면 커서·AI 표시도 같은 페이지 자리로
-        if let css = cursorCSS, let point = transform.viewPoint(css) { cursorLayer.position = point }
+        if let css = cursorCSS, let point = transform.viewPoint(css) {
+            cursorLayer.removeAnimation(forKey: "glide")
+            cursorLayer.position = point
+            placeLabel(at: point)
+        }
         if agentActive { placeAgentMark() }
     }
 
