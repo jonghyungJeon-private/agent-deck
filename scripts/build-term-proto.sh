@@ -68,6 +68,9 @@ cp -R "$BIN_DIR/SwiftTerm_SwiftTerm.bundle" "$APP/Contents/Resources/"
 # Markdown 미리보기 변환기(marked, MIT) — 앱 안에서만 쓰고 실행 중에 네트워크에서 받지 않는다
 mkdir -p "$APP/Contents/Resources/Markdown"
 cp Resources/Markdown/marked.umd.js Resources/Markdown/LICENSE "$APP/Contents/Resources/Markdown/"
+# Markdown 미리보기의 다이어그램(mermaid, MIT) — 보이지 않는 웹 화면에서 SVG 로 그린다(Resources/Mermaid/README.md)
+mkdir -p "$APP/Contents/Resources/Mermaid"
+cp Resources/Mermaid/mermaid.min.js Resources/Mermaid/LICENSE "$APP/Contents/Resources/Mermaid/"
 # 브라우저(abx): 에이전트가 쓰는 abx 단일 실행 파일과 엔진은 Helpers, 에이전트 안내(SKILL.md)는 Resources/abx.
 # ABX_DIST(agent-browser 의 scripts/build-single.sh 결과 폴더)가 없으면 ABX_SRC(기본: 이 저장소 옆의 agent-browser/packages/abx)에서 만든다.
 # 둘 다 없으면 실패 — 개발 중 abx 없이 빌드하려면 ABX_SKIP=1.

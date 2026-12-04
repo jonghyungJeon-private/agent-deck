@@ -6,4 +6,4 @@
 
 앱은 이 파일을 웹 화면이 아니라 JavaScriptCore 에서 돌려 HTML 을 만들고, `HTMLSanitizer`(Sources/EditorCore/Markdown.swift)로
 거른 뒤 스크립트를 끈 WKWebView 에 보인다. `scripts/build-term-proto.sh` 가 `marked.umd.js`·`LICENSE` 를 앱 묶음
-`Contents/Resources/Markdown/` 으로 복사한다. 올릴 때는 같은 주소에서 정확한 버전으로 받고 위 버전·해시를 고친다.
+`Contents/Resources/Markdown/` 으로 복사한다. ```mermaid 블록 그림은 `Resources/Mermaid`(README) 쪽. 올릴 때는 같은 주소에서 정확한 버전으로 받고 위 버전·해시를 고친다.

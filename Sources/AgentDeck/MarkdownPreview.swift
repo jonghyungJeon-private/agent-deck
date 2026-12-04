@@ -27,6 +27,8 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate {
     private var restoreOnFinish = false
     private var generation = 0
     private var latestBody: String?
+    /// mermaid 블록을 그리는 보이지 않는 웹 화면(그릴 블록이 생길 때 만든다)
+    private var mermaid: MermaidRenderer?
     /// 로컬 파일 링크(경로)를 눌렀을 때
     var onOpenFile: ((String) -> Void)?
     /// 시험용: 다 그렸을 때
@@ -91,10 +93,40 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate {
             let body = box.renderer?.html(markdown) ?? MarkdownPage.missingConverter
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.generation else { return }
-                self.apply(body)
+                self.present(body, generation: generation)
             }
         }
     }
+
+    /// mermaid 블록이 있으면 그린 뒤 그림으로 바꿔 보인다. 처음 그리는 다이어그램은 잠깐(`mermaidWait`) 기다렸다가
+    /// 그때까지 못 그린 것은 코드 블록으로 먼저 보이고, 다 그리면 그림으로 바꾼다(스크롤 유지).
+    private func present(_ body: String, generation: Int) {
+        let sources = MermaidBlocks.sources(in: body)
+        let cache = MermaidCache.shared
+        var seen = Set<String>()
+        let missing = sources.filter { cache[$0] == nil && seen.insert($0).inserted }
+        guard !missing.isEmpty else {
+            return apply(sources.isEmpty ? body : MermaidBlocks.substitute(body) { cache[$0] })
+        }
+        let renderer = mermaid ?? MermaidRenderer()
+        mermaid = renderer
+        var shown = false
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self, !shown, generation == self.generation else { return }
+            shown = true
+            self.apply(MermaidBlocks.substitute(body) { cache[$0] })
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.mermaidWait, execute: fallback)
+        renderer.render(missing) { [weak self] in
+            fallback.cancel()
+            guard let self, generation == self.generation else { return }
+            shown = true
+            self.apply(MermaidBlocks.substitute(body) { cache[$0] })
+        }
+    }
+
+    /// 처음 그리는 다이어그램을 기다리는 시간(넘으면 코드 블록으로 먼저 보인다)
+    static let mermaidWait: TimeInterval = 1.5
 
     private func apply(_ body: String) {
         latestBody = body
@@ -142,6 +174,8 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate {
     /// 화면에서 뺀다. 스크롤 위치를 알려 준 뒤 웹 화면을 놓는다(웹 콘텐츠 프로세스 메모리를 돌려준다).
     func close(remember: @escaping (Double) -> Void) {
         generation += 1
+        mermaid?.close()
+        mermaid = nil
         webView.navigationDelegate = nil
         removeFromSuperview()
         let webView = self.webView
@@ -157,7 +191,8 @@ final class MarkdownPreviewView: NSView, WKNavigationDelegate {
     var debugSummary: String {
         "preview loaded=\(finishedFirstLoad) loading=\(loading) visible=\(!webView.isHidden) url=\(webView.url?.absoluteString ?? "-") "
             + "pageVersion=\(handler.pageVersion) served=\(handler.servedVersion) bytes=\(handler.pageSize) "
-            + "images=\(handler.servedImages) blocked=\(handler.blockedRequests) links=\(Self.debugLinks.suffix(5).joined(separator: ","))"
+            + "images=\(handler.servedImages) blocked=\(handler.blockedRequests) "
+            + "mermaid=\(mermaid.map { "\($0.rendered)/\($0.failed)" } ?? "-") mermaidCache=\(MermaidCache.shared.count) links=\(Self.debugLinks.suffix(5).joined(separator: ","))"
     }
 
     static var debugLinks: [String] = []
@@ -494,6 +529,13 @@ enum MarkdownPage {
         th{background:\(raised);color:\(strong);font-weight:600}
         tr:nth-child(2n) td{background:\(stripe)}
         img{max-width:100%;border-radius:4px}
+        figure.mermaid{margin:0 0 16px;padding:16px;border:1px solid \(border);border-radius:8px;overflow-x:auto;text-align:center}
+        figure.mermaid img{max-width:100%;height:auto;border-radius:0;margin:0 auto}
+        figure.mermaid img.mermaid-\(dark ? "light" : "dark"){display:none}
+        figure.mermaid img.mermaid-\(dark ? "dark" : "light"){display:block}
+        .mermaid-error{margin:0 0 8px;color:\(dim);font-size:.86em}
+        .mermaid-error p{margin:0 0 4px}
+        .mermaid-error pre{margin:0;padding:8px 12px;white-space:pre-wrap;font-size:12px;line-height:1.5}
         .remote-image{display:inline-block;font-size:.84em;line-height:1.6;color:\(dim);border:1px dashed \(border);border-radius:5px;padding:0 .5em}
         kbd{display:inline-block;padding:.05em .45em;border:1px solid \(border);border-bottom-width:2px;border-radius:5px;background:\(raised);
         color:\(strong);font-size:.8em;line-height:1.5}
