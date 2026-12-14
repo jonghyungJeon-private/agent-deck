@@ -5,7 +5,7 @@ import SwiftUI
 import TermLayout
 import TermWire
 
-/// IntelliJ 식 도구 창: 창 = [왼쪽 도크 | 터미널 | 오른쪽 도크]. 도구(spaces·files·browser)는 왼쪽·오른쪽·숨김 중 한 곳에 붙고,
+/// IntelliJ 식 도구 창: 창 = [왼쪽 도크 | 터미널 | 오른쪽 도크]. 도구(spaces·files·git·browser)는 왼쪽·오른쪽·숨김 중 한 곳에 붙고,
 /// 도구가 둘 붙은 도크는 위에 도구 버튼 줄이 생긴다. 보이는 도구가 없는 도크는 접힌다.
 /// 배치·도크 폭은 `term/ui.json` 에 저장한다.
 /// 설정 창 "화면" 탭의 작은 창 구석 — 설정 창(SwiftUI)과 도구 창 관리자가 함께 보는 값. 바뀌면 도구 창 관리자가 버튼·작은 창을 다시 놓는다.
@@ -36,6 +36,7 @@ final class ToolWindowsController: NSObject {
     let split = NSSplitViewController()
     private(set) var layout: ToolLayout
     let files: FilesToolController
+    let git: GitToolController
     private let model: TermModel
     private let sidebar: NSHostingController<SidebarView>
     private let docks: [DockSide: DockViewController]
@@ -72,11 +73,14 @@ final class ToolWindowsController: NSObject {
         self.host = host
         layout = ToolLayout.load(from: Self.url)
         files = FilesToolController(model: model)
+        git = GitToolController(model: model)
         sidebar = NSHostingController(rootView: SidebarView(model: model))
         docks = [.left: DockViewController(side: .left, model: model), .right: DockViewController(side: .right, model: model)]
         super.init()
 
         files.dockMenu = { [weak self] in self?.menu(for: .files) ?? NSMenu() }
+        git.dockMenu = { [weak self] in self?.menu(for: .git) ?? NSMenu() }
+        git.onOpenFile = { [weak model] path in model?.openFromTree(path) }
         // 파일 열기: 두 번 클릭·Enter = 지금 화면 옆 미리보기(여러 개면 고정 화면으로 쌓기), ⌘두 번 클릭·메뉴 = 새 탭, 메뉴 = 나눠 열기
         files.onOpenFile = { [weak model] path in model?.openFromTree(path) }
         files.onOpenFiles = { [weak model] paths in model?.openFromTree(paths: paths) }
@@ -228,6 +232,7 @@ final class ToolWindowsController: NSObject {
         switch tool {
         case .spaces: return sidebar
         case .files: return files
+        case .git: return git
         case .browser: return model.browserWindows.dock
         }
     }
@@ -262,6 +267,7 @@ final class ToolWindowsController: NSObject {
             for side in opened { setWidth(side) }
         }
         files.setToolVisible(layout.isVisible(.files))
+        git.setToolVisible(layout.isVisible(.git))
         // 작은 창은 도크 쪽 정리(위 반복문이 browser 를 도크에서 뗀 뒤)에 내용을 달고, 도크로 돌아갈 때는 도크가 먼저 가져간다
         applyFloat()
         applyScratch()
@@ -741,6 +747,7 @@ final class ToolWindowsController: NSObject {
         model.browserWindows.scaleChanged()
         layoutFloat()
         files.scaleChanged()
+        git.scaleChanged()
     }
 
     private func save() {
@@ -909,6 +916,7 @@ final class ToolWindowsController: NSObject {
         change { $0.toggle(tool) }
         if tool == .browser ? layout.isBrowserShown : layout.isVisible(tool) {
             if tool == .files { files.focusTree() }
+            if tool == .git { git.focusList() }
         } else if hadFocus {
             focusTerminal()
         }
@@ -968,6 +976,7 @@ final class ToolWindowsController: NSObject {
     static func shortcutLabel(_ tool: ToolID) -> String {
         switch tool {
         case .files: return "⌘⇧E"
+        case .git: return "⌘⇧H"
         case .spaces: return "⌘⇧S"
         case .browser: return "⌘⇧B"
         }

@@ -1885,6 +1885,7 @@ final class TermModel: ObservableObject {
         case "save": saveFocused()
         case "relocate-data": moveToNewLocation()
         case "markdown-preview": host?.focusedEditor?.togglePreview()
+        case "editor-base": host?.focusedEditor?.toggleBase()
         case "goto-declaration": host?.navigator.gotoDeclaration()
         case "find-usages": host?.navigator.findUsages()
         case "goto-symbol": host?.navigator.gotoSymbol()

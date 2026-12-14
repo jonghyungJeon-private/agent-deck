@@ -162,6 +162,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let editor = model.host?.focusedEditor
             menuItem.state = editor?.preview != nil ? .on : .off
             return editor?.canPreview ?? false
+        case "editor-base":
+            let editor = model.host?.focusedEditor
+            menuItem.state = editor?.isShowingBase == true ? .on : .off
+            return editor?.canShowBase ?? false
         case "goto-declaration", "find-usages":
             return model.host?.focusedEditor.map { $0.preview == nil && $0.textView != nil } ?? false
         case "nav-back":
@@ -305,6 +309,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let view = NSMenu(title: "보기")
         // Markdown 파일: 편집 ↔ 미리보기(Markdown 편집기 화면일 때만 켜진다)
         addAction(view, "Markdown 미리보기", "markdown-preview", "v", [.command, .shift])
+        // 편집기: 변경 전(HEAD) 파일 ↔ 편집(바뀐 곳이 있는 추적 파일일 때만 켜진다)
+        addAction(view, "변경 전 파일 보기", "editor-base", "")
         view.addItem(.separator())
         addAction(view, "이전 세션", "previous-split", "[")
         addAction(view, "다음 세션", "next-split", "]")
@@ -341,11 +347,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         view.addItem(.separator())
         addAction(view, "files 보기", "tool-toggle:files", "e", [.command, .shift])
         addAction(view, "spaces 보기", "tool-toggle:spaces", "s", [.command, .shift])
+        addAction(view, "git 보기", "tool-toggle:git", "h", [.command, .shift])
         addAction(view, "하위 에이전트 칸", "agent-panes-toggle", "a", [.command, .shift]) // 지금 탭의 하위 칸 닫기 ↔ 포커스된 세션의 하위 에이전트 열기
         addAction(view, "브라우저 보기", "tool-toggle:browser", "")
         addAction(view, "작은 터미널 보기", "scratch-toggle", "`", [.control])
         // 도구가 놓일 자리: 지금 자리에 ✓. 브라우저는 옆 도크가 없어 따로 두지 않는다(위 항목이 작은 창 켜기·끄기)
-        for tool in ["files", "spaces"] {
+        for tool in ["files", "spaces", "git"] {
             let name = ToolID(rawValue: tool)?.title ?? tool
             let place = NSMenu(title: "\(name) 위치")
             addAction(place, "왼쪽", "tool-move:\(tool):left", "")
@@ -407,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ShortcutKey(24, [.command, .control]): "equalize",
             ShortcutKey(48, .control): "next-tab",
             ShortcutKey(48, [.control, .shift]): "previous-tab",
-            // 도구 창(⌘⇧E files, ⌘⇧S spaces)과 하위 에이전트 칸(⌘⇧A)
+            // 도구 창(⌘⇧E files, ⌘⇧S spaces, ⌘⇧H git)과 하위 에이전트 칸(⌘⇧A)
             ShortcutKey(14, [.command, .shift]): "tool-toggle:files",
             // 파일 이름으로 찾기(⇧⌘O — files 트리에 포커스가 있으면 ⌘F 도)
             ShortcutKey(31, [.command, .shift]): "goto-file",
@@ -421,6 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             ShortcutKey(29, .command): "font:reset",
             ShortcutKey(82, .command): "font:reset",
             ShortcutKey(1, [.command, .shift]): "tool-toggle:spaces",
+            ShortcutKey(4, [.command, .shift]): "tool-toggle:git",
             // 설정(⌘,)
             ShortcutKey(43, .command): "settings",
         ]
@@ -439,7 +447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// 포커스된 터미널·편집기에만 하는 동작 — 세션 창 안 브라우저에 포커스가 있으면 하지 않는다(메뉴·단축키 모두)
     static let paneOnlyActions: Set<String> = ["clear-screen", "pane-find", "pane-find-next", "pane-find-previous",
                                                "split-down", "split-right", "zoom", "equalize",
-                                               "save", "markdown-preview", "goto-declaration", "find-usages",
+                                               "save", "markdown-preview", "editor-base", "goto-declaration", "find-usages",
                                                "nav-back", "nav-forward"]
 
     /// 메인 창이 앞이고 세션 창 안 브라우저가 키보드를 받고 있는지
@@ -1052,6 +1060,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             case "off": editor.setPreview(false)
             default: editor.togglePreview()
             }
+        case "editor-base":
+            // editor-base on|off|(toggle)
+            guard let editor else { return true }
+            switch argument {
+            case "on": editor.setBase(true)
+            case "off": editor.setBase(false)
+            default: editor.toggleBase()
+            }
+        case "editor-change":
+            // editor-change <번호> [revert|next|prev|close]: 여백 표시 누르기 / 팝오버 단추
+            guard let editor else { return true }
+            let words = argument.split(separator: " ").map(String.init)
+            let index = Int(words.first ?? "") ?? 0
+            switch words.count > 1 ? words[1] : "" {
+            case "revert": editor.revertChange(index)
+            case "next": editor.moveToChange(index + 1)
+            case "prev": editor.moveToChange(index - 1)
+            case "close": editor.closeChange()
+            default: editor.showChange(index)
+            }
+        case "editor-change-snap":
+            // editor-change-snap <png>: 열린 변경 팝오버 내용만 그림으로
+            guard let view = editor?.changeController?.view,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return true }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: argument))
+        case "gittool":
+            print(toolWindows?.git.debugSummary ?? "gittool -")
+            fflush(stdout)
+        case "git-open":
+            // git-open <줄 번호>: 두 번 누르기와 같다
+            toolWindows?.git.debugOpen(row: Int(argument) ?? -1)
+        case "git-diff-state":
+            for controller in GitDiffWindowController.openWindows { print(controller.debugSummary) }
+            print("git-diff-state windows=\(GitDiffWindowController.openWindows.count)")
+            fflush(stdout)
+        case "git-diff-snap":
+            GitDiffWindowController.openWindows.first?.debugSnap(argument)
+        case "git-diff-go":
+            GitDiffWindowController.openWindows.first?.go(to: Int(argument) ?? 0)
+        case "git-diff-close":
+            for controller in GitDiffWindowController.openWindows { controller.window?.close() }
+        case "editor-change-state":
+            print("editor-change-state " + (editor?.debugChangeState ?? "editor=nil"))
+            fflush(stdout)
         case "editor-preview-state":
             let responder = window?.firstResponder.map { String(describing: type(of: $0)) } ?? "-"
             print("editor-preview-state canPreview=\(editor?.canPreview ?? false) scroll=\(editor?.document.previewScroll ?? -1) "

@@ -21,6 +21,15 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
     private let modeSwitch = EditorModeSwitch()
     private var modeSwitchWidth: NSLayoutConstraint!
     private var previewRefreshQueued = false
+    /// 여백 표시를 눌러 연 변경 전 내용(한 번에 하나)
+    private var changePopover: NSPopover?
+    private(set) var changeController: EditorChangeController?
+    /// 변경 전(HEAD) 파일 보기(보는 동안만 있다)
+    private(set) var baseView: EditorBaseView?
+    private var showsBase = false
+    private let baseButton = NSButton(title: "변경 전", target: nil, action: nil)
+    private var baseButtonWidth: NSLayoutConstraint!
+    private var baseButtonGap: NSLayoutConstraint!
     private var bannerTransition = 0
     /// 미리보기에서 로컬 파일 링크를 눌렀을 때(경로)
     var onOpenFile: ((String) -> Void)?
@@ -50,7 +59,17 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
         banner.onReload = { [weak self] in self?.document.reloadFromDisk() }
         banner.onOverwrite = { [weak self] in self?.document.overwriteDisk() }
         modeSwitch.onSelect = { [weak self] preview in self?.setPreview(preview) }
-        for view in [banner, body, modeSwitch, status, hintLabel] as [NSView] {
+        baseButton.setButtonType(.pushOnPushOff)
+        baseButton.bezelStyle = .rounded
+        baseButton.controlSize = .small
+        baseButton.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: nil)
+        baseButton.imagePosition = .imageLeading
+        baseButton.toolTip = "변경 전(HEAD) 파일 보기 ↔ 편집"
+        baseButton.target = self
+        baseButton.action = #selector(baseButtonPressed)
+        baseButton.font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.secondary))
+        baseButton.isHidden = true
+        for view in [banner, body, modeSwitch, baseButton, status, hintLabel] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -59,6 +78,8 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
         modeSwitchWidth = modeSwitch.widthAnchor.constraint(equalToConstant: 0)
         modeSwitchHeight = modeSwitch.heightAnchor.constraint(equalToConstant: EditorModeSwitch.height)
         statusHeightConstraint = status.heightAnchor.constraint(equalToConstant: Self.statusHeight)
+        baseButtonWidth = baseButton.widthAnchor.constraint(equalToConstant: 0)
+        baseButtonGap = baseButton.leadingAnchor.constraint(equalTo: modeSwitch.trailingAnchor, constant: 0)
         NSLayoutConstraint.activate([
             banner.topAnchor.constraint(equalTo: topAnchor),
             banner.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -72,7 +93,10 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
             modeSwitch.centerYAnchor.constraint(equalTo: status.centerYAnchor),
             modeSwitchHeight,
             modeSwitchWidth,
-            status.leadingAnchor.constraint(equalTo: modeSwitch.trailingAnchor, constant: 8),
+            baseButtonGap,
+            baseButtonWidth,
+            baseButton.centerYAnchor.constraint(equalTo: status.centerYAnchor),
+            status.leadingAnchor.constraint(equalTo: baseButton.trailingAnchor, constant: 8),
             status.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TermAppearance.scaled(Space.md)),
             status.bottomAnchor.constraint(equalTo: bottomAnchor),
             statusHeightConstraint,
@@ -109,11 +133,12 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
     override var isFlipped: Bool { true }
 
     /// 첫 응답자로 삼을 뷰(미리보기 중이면 미리보기, 아니면 글, 없으면 안내)
-    var focusTarget: NSView? { preview?.webView ?? textView ?? notice }
+    var focusTarget: NSView? { baseView?.textView ?? preview?.webView ?? textView ?? notice }
 
     // MARK: - 내용
 
     private func buildContent() {
+        teardownBase()
         teardownPreview()
         body.subviews.forEach { $0.removeFromSuperview() }
         teardownText()
@@ -151,6 +176,9 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
         modeSwitchHeight.constant = EditorModeSwitch.height
         modeSwitchWidth.constant = canPreview ? modeSwitch.fittingWidth : 0
         modeSwitch.needsDisplay = true
+        baseButton.font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.secondary))
+        updateBaseButton()
+        baseView?.fontChanged()
         guard let textView else { return }
         document.applyFontSize()
         textView.font = EditorStyle.font
@@ -208,7 +236,9 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
         scroll.documentView = textView
 
         // 줄 번호 여백은 글 옆에 따로 둔 뷰(스크롤에 맞춰 다시 그린다)
-        let gutter = EditorGutterView(textView: textView, document: document)
+        let gutter = EditorGutterView(textView: textView, lines: { [weak document] in document?.lines ?? LineIndex() },
+                                      marks: { [weak document] in document?.changes ?? [] })
+        gutter.onMarkerClick = { [weak self] index in self?.showChange(index) }
         for view in [gutter, scroll] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             body.addSubview(view)
@@ -248,6 +278,7 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
     }
 
     private func teardownText() {
+        closeChange()
         if let scrollView { NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: scrollView.contentView) }
         if let textView { document.cursor = textView.selectedRange().location }
         if let container, let layoutManager = document.layoutManager,
@@ -264,6 +295,7 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
 
     /// 화면에서 뺄 때(탭을 옮기거나 닫을 때). 깨끗한 문서는 글을 놓는다.
     func detach() {
+        teardownBase()
         teardownPreview()
         teardownText()
         document.onViewUpdate = nil
@@ -286,7 +318,18 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
             }
             if hadFocus, let target = focusTarget { window?.makeFirstResponder(target) }
         }
-        if update.contains(.markers) { gutter?.needsDisplay = true }
+        if update.contains(.markers) || update.contains(.content) {
+            gutter?.needsDisplay = true
+            closeChange() // 덩어리 번호가 바뀌었을 수 있다
+            if let baseView, document.baseBytes != baseView.bytes {
+                // 그사이 커밋함 → 새 기준으로 다시(기준이 없어졌으면 편집으로)
+                teardownBase()
+                applyMode()
+            } else {
+                baseView?.refreshMarks()
+            }
+            updateBaseButton()
+        }
         if update.contains(.banner) || update.contains(.content) { updateBanner() }
         if update.contains(.title) { updateStatus() }
     }
@@ -324,6 +367,13 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
 
     private func updateStatus() {
         guard document.content == .text, let textView, let storage = document.storage else { return }
+        if baseView != nil {
+            let count = document.changes.count
+            var parts = ["변경 전(HEAD) · 읽기 전용", count == 0 ? "변경 없음" : "변경 \(count)곳"]
+            if document.isDirty { parts.insert("저장 안 됨 (편집 중인 내용과 비교)", at: 0) }
+            setStatus(parts, data: [])
+            return
+        }
         if preview != nil {
             var parts = ["미리보기 · 읽기 전용", "⇧⌘V 편집으로"]
             if document.isDirty { parts.insert("저장 안 됨 (편집 중인 내용을 보여 줌)", at: 0) }
@@ -374,6 +424,7 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
         guard !on || canPreview, on != (preview != nil) else { return }
         let hadFocus = (window?.firstResponder as? NSView).map { $0.isDescendant(of: self) } ?? false
         document.showsPreview = on
+        if on { showsBase = false }
         // Core Animation keeps the previous rendered surface for the fade;
         // document state, focus and view teardown still change immediately.
         if window != nil { body.crossFadeNextChange(key: "editorMode") }
@@ -383,7 +434,20 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
 
     /// 문서 상태에 맞춰 글 / 미리보기를 보인다(미리보기 웹 화면은 이때 만들고, 편집으로 돌아가면 버린다)
     private func applyMode() {
-        let on = document.showsPreview && canPreview
+        let base = showsBase && canShowBase
+        if !base { showsBase = false }
+        if base, baseView == nil, let bytes = document.baseBytes {
+            closeChange()
+            let view = EditorBaseView(bytes: bytes, language: document.language,
+                                      marks: { [weak document] in (document?.changes ?? []).map(\.mirrored) }, frame: body.bounds)
+            embed(view)
+            baseView = view
+            let line = textView.map { document.lines.line(containing: min($0.selectedRange().location, document.storage?.length ?? 0)) } ?? 0
+            view.reveal(line: LineDiff.oldLine(forNew: line, changes: document.changes))
+        } else if !base {
+            teardownBase()
+        }
+        let on = !base && document.showsPreview && canPreview
         if on, preview == nil, let storage = document.storage {
             let view = MarkdownPreviewView(path: document.path, scroll: document.previewScroll, frame: body.bounds)
             view.onOpenFile = { [weak self] path in self?.onOpenFile?(path) }
@@ -393,11 +457,12 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
         } else if !on {
             teardownPreview()
         }
-        scrollView?.isHidden = on
-        gutter?.isHidden = on
+        scrollView?.isHidden = on || base
+        gutter?.isHidden = on || base
         modeSwitch.isHidden = !canPreview
         modeSwitch.selected = on ? 1 : 0
         modeSwitchWidth.constant = canPreview ? modeSwitch.fittingWidth : 0
+        updateBaseButton()
         updateStatus()
     }
 
@@ -421,6 +486,148 @@ final class EditorPaneView: NSView, NSTextViewDelegate {
     private func refreshPreview() {
         guard let preview, let storage = document.storage else { return }
         preview.show(markdown: storage.string)
+    }
+
+    // MARK: - 변경 전(HEAD) 보기
+
+    /// 변경 전 파일을 볼 수 있는지(추적 중인 글 파일이고 바뀐 곳이 있을 때. 보는 중이면 그대로)
+    var canShowBase: Bool {
+        document.content == .text && document.markersEnabled && document.baseBytes != nil
+            && (!document.changes.isEmpty || baseView != nil)
+    }
+
+    var isShowingBase: Bool { baseView != nil }
+
+    func toggleBase() { setBase(baseView == nil) }
+
+    /// 편집 ↔ 변경 전 파일. 돌아올 때 변경 전 화면에서 커서를 옮겼으면 편집 글의 같은 자리로 간다.
+    func setBase(_ on: Bool) {
+        guard !on || canShowBase, on != (baseView != nil) else {
+            updateBaseButton()
+            return
+        }
+        let hadFocus = (window?.firstResponder as? NSView).map { $0.isDescendant(of: self) } ?? false
+        let movedLine = baseView?.movedCursorLine
+        showsBase = on
+        if on { document.showsPreview = false }
+        if window != nil { body.crossFadeNextChange(key: "editorMode") }
+        applyMode()
+        if !on, let movedLine {
+            reveal(line: LineDiff.newLine(forOld: movedLine, changes: document.changes), column: nil, name: nil)
+        }
+        if hadFocus, let target = focusTarget { window?.makeFirstResponder(target) }
+    }
+
+    @objc private func baseButtonPressed() { setBase(baseButton.state == .on) }
+
+    private func teardownBase() {
+        guard let baseView else { return }
+        self.baseView = nil
+        baseView.removeFromSuperview()
+    }
+
+    private func updateBaseButton() {
+        let visible = canShowBase && preview == nil
+        baseButton.isHidden = !visible
+        baseButton.state = baseView != nil ? .on : .off
+        baseButton.contentTintColor = baseView != nil ? TermAppearance.accent : nil
+        baseButtonWidth.constant = visible ? baseButton.intrinsicContentSize.width : 0
+        baseButtonGap.constant = visible && canPreview ? 8 : 0
+    }
+
+    // MARK: - 여백 표시 → 변경 전 내용
+
+    /// changes[index] 덩어리의 변경 전 내용을 그 줄 바로 아래 팝오버로
+    func showChange(_ index: Int) {
+        closeChange()
+        let changes = document.changes
+        guard let textView, baseView == nil, preview == nil, !document.changesPending, changes.indices.contains(index),
+              document.baseBytes != nil || document.baseIsUntracked else { return }
+        let change = changes[index]
+        let oldLines = document.baseBytes.map { LineDiff.oldLines(change, base: $0) } ?? []
+        let lines = document.lines
+        // 덩어리 줄(지운 자리면 그 경계)을 글 뷰 좌표로. 보이는 곳으로 잘라 화살표가 화면 안을 가리키게.
+        guard let top = EditorGutterView.lineRect(change.start, lines: lines, in: textView) else { return }
+        var bottom = top
+        if change.count > 0, let last = EditorGutterView.lineRect(change.start + change.count - 1, lines: lines, in: textView) { bottom = last }
+        let visible = textView.visibleRect
+        let lowY = change.count > 0 ? bottom.maxY : top.minY
+        var anchor = NSRect(x: visible.minX + 4, y: change.count > 0 ? top.minY : top.minY - 1,
+                            width: 24, height: max(lowY - top.minY, 2))
+        anchor = anchor.intersection(visible.insetBy(dx: 0, dy: 2))
+        if anchor.isNull || anchor.isEmpty {
+            anchor = NSRect(x: visible.minX + 4, y: min(max(lowY, visible.minY + 2), visible.maxY - 4), width: 24, height: 2)
+        }
+        let controller = EditorChangeController(change: change, oldLines: oldLines, language: document.language,
+                                                maxWidth: min(visible.width - 40, 960),
+                                                canPrevious: index > 0, canNext: index < changes.count - 1)
+        controller.onPrevious = { [weak self] in self?.moveToChange(index - 1) }
+        controller.onNext = { [weak self] in self?.moveToChange(index + 1) }
+        controller.onRevert = { [weak self] in self?.revertChange(index) }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = !Motion.reduced
+        popover.contentViewController = controller
+        changePopover = popover
+        changeController = controller
+        popover.show(relativeTo: anchor, of: textView, preferredEdge: .maxY)
+    }
+
+    func closeChange() {
+        changePopover?.close()
+        changePopover = nil
+        changeController = nil
+    }
+
+    /// 이전·다음 덩어리로 가서(세로 가운데) 그 덩어리를 연다
+    func moveToChange(_ index: Int) {
+        let changes = document.changes
+        guard changes.indices.contains(index), let storage = document.storage, let textView else { return }
+        closeChange()
+        let line = min(changes[index].start, document.lines.lineCount - 1)
+        let location = min(document.lines.starts[max(line, 0)], storage.length)
+        textView.setSelectedRange(NSRange(location: location, length: 0))
+        center(location, flash: 0)
+        // center 는 다음 차례에 움직인다 — 그 뒤에 연다
+        DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async { self?.showChange(index) }
+        }
+    }
+
+    /// 덩어리를 변경 전 내용으로(되돌리기 한 번으로 취소)
+    func revertChange(_ index: Int) {
+        closeChange()
+        let changes = document.changes
+        guard let textView, let storage = document.storage, !document.changesPending, changes.indices.contains(index) else { return }
+        let change = changes[index]
+        let oldLines = document.baseBytes.map { LineDiff.oldLines(change, base: $0) } ?? []
+        let edit = LineDiff.revert(change, oldLines: oldLines, current: storage.string as NSString)
+        guard NSMaxRange(edit.range) <= storage.length else { return }
+        // 앞뒤 입력과 한 덩어리로 묶이지 않게(⌘Z 한 번 = 되돌리기 한 번)
+        textView.breakUndoCoalescing()
+        guard textView.shouldChangeText(in: edit.range, replacementString: edit.text) else { return }
+        storage.replaceCharacters(in: edit.range, with: NSAttributedString(string: edit.text, attributes: EditorStyle.textAttributes))
+        textView.didChangeText()
+        textView.breakUndoCoalescing()
+        document.undoManager.setActionName("변경 되돌리기")
+        textView.setSelectedRange(NSRange(location: min(edit.range.location, storage.length), length: 0))
+        textView.scrollRangeToVisible(textView.selectedRange())
+    }
+
+    /// 시험용: 열린 변경 팝오버·변경 전 보기 상태
+    var debugChangeState: String {
+        var parts = ["base=\(baseView != nil)", "canShowBase=\(canShowBase)", "button=\(!baseButton.isHidden)",
+                     "changes=\(document.changes.map { "\($0.kind)@\($0.start)+\($0.count)<\($0.oldStart)+\($0.oldCount)" })",
+                     "hits=\(gutter?.debugHitAreas.map { "\($0.index):\(Int($0.rect.minY))-\(Int($0.rect.maxY))" } ?? [])",
+                     "gutterInWindow=\(gutter.map { $0.convert($0.bounds, to: nil) } ?? .zero)"]
+        if let changeController {
+            parts.append("popover=\(changePopover?.isShown ?? false) title=\(changeController.titleText.debugDescription) "
+                + "old=\(changeController.debugText.debugDescription)")
+        }
+        if let baseView {
+            parts.append("baseLines=\(baseView.lines.lineCount) baseCursor=\(baseView.textView.selectedRange().location)")
+        }
+        return parts.joined(separator: " ")
     }
 
     // MARK: - 이동(⌘B·뒤로 등)
@@ -633,12 +840,16 @@ final class EditorTextView: NSTextView {
         return rect
     }
 
+    /// 줄 바탕을 더 칠할 때(변경 전 보기: 지운·바뀐 줄). 지금 줄 바탕보다 먼저.
+    var lineTint: ((NSRect) -> Void)?
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         if selectedRange().length == 0, let line = currentLineRect(), line.intersects(rect) {
             EditorStyle.currentLine.setFill()
             line.intersection(rect).fill()
         }
+        lineTint?(rect) // 반투명이라 지금 줄 위에 얹어도 둘 다 보인다
     }
 
     /// Enter: 윗줄 들여쓰기를 이어 간다(그 이상은 하지 않는다 — 가벼운 편집기)
@@ -833,15 +1044,28 @@ final class EditorHintView: NSView {
 
 final class EditorGutterView: NSView {
     private weak var editor: EditorTextView?
-    private let document: EditorDocument
+    /// 줄 위치(글의 LineIndex)와 그릴 변경 표시. 편집 글은 문서의 것, 변경 전 보기는 기준 글 쪽으로 뒤집은 것.
+    private let lineIndex: () -> LineIndex
+    private let marks: () -> [LineChange]
     private var lastDigits = 0
     static let markerWidth: CGFloat = 3
     private(set) var thickness: CGFloat = 40
     var widthConstraint: NSLayoutConstraint?
+    /// 표시를 눌렀을 때(marks 의 몇 번째). nil 이면 여백은 클릭을 받지 않는다.
+    var onMarkerClick: ((Int) -> Void)?
+    /// 마지막으로 그린 표시의 누를 자리(여백 좌표)
+    private var hitAreas: [HitArea] = []
 
-    init(textView: EditorTextView, document: EditorDocument) {
+    private struct HitArea: Equatable {
+        var rect: NSRect
+        var index: Int
+        var gap: Bool
+    }
+
+    init(textView: EditorTextView, lines: @escaping () -> LineIndex, marks: @escaping () -> [LineChange]) {
         self.editor = textView
-        self.document = document
+        self.lineIndex = lines
+        self.marks = marks
         super.init(frame: .zero)
         refresh()
     }
@@ -862,7 +1086,7 @@ final class EditorGutterView: NSView {
 
     /// 줄 수 자릿수에 맞춰 폭을 정한다
     func refresh() {
-        let digits = max(3, String(document.lines.lineCount).count)
+        let digits = max(3, String(lineIndex().lineCount).count)
         if digits != lastDigits {
             lastDigits = digits
             let width = ("8" as NSString).size(withAttributes: numberAttributes).width * CGFloat(digits)
@@ -880,13 +1104,51 @@ final class EditorGutterView: NSView {
         drawLines()
     }
 
-    /// 클릭은 글로(여백을 눌러도 그 줄로 가게 하진 않는다 — 가볍게)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// 변경 표시가 있는 줄만 누를 수 있다(onMarkerClick 이 있을 때). 그 밖의 여백 클릭은 예전처럼 흘려보낸다.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard onMarkerClick != nil, let superview else { return nil }
+        let local = convert(point, from: superview)
+        return marker(at: local) != nil ? self : nil
+    }
+
+    /// 지운 자리(삼각형)를 막대보다 먼저 본다(줄 경계에서 겹친다)
+    private func marker(at point: NSPoint) -> Int? {
+        if let hit = hitAreas.first(where: { $0.gap && $0.rect.contains(point) }) { return hit.index }
+        return hitAreas.first(where: { $0.rect.contains(point) })?.index
+    }
+
+    /// 눌렀다 같은 표시에서 뗄 때 연다(창이 앞으로 오는 첫 클릭에 팝오버가 바로 닫히지 않게)
+    private var pressedMarker: Int?
+
+    override func mouseDown(with event: NSEvent) {
+        pressedMarker = marker(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressedMarker = nil }
+        guard let pressed = pressedMarker, marker(at: convert(event.locationInWindow, from: nil)) == pressed else { return }
+        onMarkerClick?(pressed)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        editor?.enclosingScrollView?.scrollWheel(with: event)
+    }
+
+    /// 다른 창에 있다가 눌러도 바로 열린다
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resetCursorRects() {
+        guard onMarkerClick != nil else { return }
+        for area in hitAreas { addCursorRect(area.rect, cursor: .pointingHand) }
+    }
+
+    /// 시험용: 표시의 누를 자리(여백 좌표)
+    var debugHitAreas: [(rect: NSRect, index: Int)] { hitAreas.map { ($0.rect, $0.index) } }
 
     private func drawLines() {
         guard let textView = editor, let layoutManager = textView.layoutManager, let container = textView.textContainer,
               let storage = textView.textStorage else { return }
-        let lines = document.lines
+        let lines = lineIndex()
         let string = storage.string as NSString
         let length = storage.length
         let visible = textView.visibleRect
@@ -922,21 +1184,36 @@ final class EditorGutterView: NSView {
                        withAttributes: attributes)
             line += 1
         }
+        var areas: [HitArea] = []
+        defer {
+            if areas != hitAreas {
+                hitAreas = areas
+                window?.invalidateCursorRects(for: self)
+            }
+        }
         guard let first = frames.keys.min(), let last = frames.keys.max() else { return }
 
-        // git 변경 표시
-        for change in document.changes {
+        // git 변경 표시: 줄이 있으면 막대(추가 초록·바뀜 파랑·지움 빨강), 줄이 없으면(count 0) 줄 사이 삼각형
+        for (index, change) in marks().enumerated() {
+            let color: NSColor
             switch change.kind {
-            case .added, .modified:
+            case .added: color = EditorStyle.added
+            case .modified: color = EditorStyle.modified
+            case .deleted: color = EditorStyle.deleted
+            }
+            if change.count > 0 {
                 let end = change.start + change.count - 1
                 guard end >= first, change.start <= last else { continue }
-                (change.kind == .added ? EditorStyle.added : EditorStyle.modified).setFill()
-                for index in max(change.start, first)...min(end, last) {
-                    guard let frame = frames[index] else { continue }
+                color.setFill()
+                var union = NSRect.null
+                for line in max(change.start, first)...min(end, last) {
+                    guard let frame = frames[line] else { continue }
                     NSRect(x: markerX, y: frame.minY, width: Self.markerWidth, height: frame.height).fill()
+                    union = union.union(frame)
                 }
-            case .deleted:
-                // 지워진 줄 자리: 그 줄의 위 경계(맨 끝이면 마지막 줄의 아래 경계)에 작은 삼각형
+                if !union.isNull { areas.append(HitArea(rect: union, index: index, gap: false)) }
+            } else {
+                // 줄이 없는 자리: 그 줄의 위 경계(맨 끝이면 마지막 줄의 아래 경계)에 작은 삼각형
                 let y: CGFloat
                 if let frame = frames[change.start] {
                     y = frame.minY
@@ -945,15 +1222,37 @@ final class EditorGutterView: NSView {
                 } else {
                     continue
                 }
-                EditorStyle.deleted.setFill()
+                color.setFill()
                 let path = NSBezierPath()
                 path.move(to: NSPoint(x: markerX - 1, y: y - 4))
                 path.line(to: NSPoint(x: markerX + 6, y: y))
                 path.line(to: NSPoint(x: markerX - 1, y: y + 4))
                 path.close()
                 path.fill()
+                areas.append(HitArea(rect: NSRect(x: 0, y: y - 5, width: bounds.width, height: 10), index: index, gap: true))
             }
         }
+    }
+
+    /// 줄의 화면 사각형(글 뷰 좌표). 글 밖이면 마지막 줄 아래 경계.
+    static func lineRect(_ line: Int, lines: LineIndex, in textView: NSTextView) -> NSRect? {
+        guard let layoutManager = textView.layoutManager, let storage = textView.textStorage else { return nil }
+        let length = storage.length
+        let string = storage.string as NSString
+        var rect: NSRect
+        if line < lines.lineCount, lines.starts[line] < length {
+            let glyph = layoutManager.glyphIndexForCharacter(at: lines.starts[line])
+            rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        } else if length == 0 || string.character(at: length - 1) == 10 {
+            rect = layoutManager.extraLineFragmentRect
+        } else {
+            let glyph = layoutManager.glyphIndexForCharacter(at: length - 1)
+            rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            rect.origin.y = rect.maxY
+            rect.size.height = 0
+        }
+        rect.origin.y += textView.textContainerOrigin.y
+        return rect
     }
 }
 

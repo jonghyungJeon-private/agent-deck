@@ -4,7 +4,8 @@ import Foundation
 public enum ToolID: String, CaseIterable, Codable, Sendable {
     /// browser: 지금 고른 세션의 에이전트 브라우저(세션 창 안에서 보기). 처음엔 숨김, 꺼내면 오른쪽.
     /// (0.11.2 의 하위 에이전트 도구 "agents" 는 없어졌다: 예전 ui.json 에 들어 있어도 읽을 때 모르는 이름으로 무시한다)
-    case spaces, files, browser
+    /// git: 바뀐 파일·커밋 이력(보기 전용). 처음엔 왼쪽(spaces·files 와 같은 도크)
+    case spaces, files, git, browser
 }
 
 extension ToolID {
@@ -224,8 +225,8 @@ public struct ToolLayout: Equatable, Sendable {
     /// 기본: spaces·files 둘 다 왼쪽, spaces 를 고른 채로(IntelliJ 처럼 프로젝트 도구는 왼쪽, 터미널 폭은 그대로).
     /// browser 는 숨김(브라우저를 세션 창 안에서 보기로 하면 오른쪽에 나온다).
     public init() {
-        sides = [.spaces: .left, .files: .left, .browser: .hidden]
-        lastSides = [.spaces: .left, .files: .left, .browser: .right]
+        sides = [.spaces: .left, .files: .left, .git: .left, .browser: .hidden]
+        lastSides = [.spaces: .left, .files: .left, .git: .left, .browser: .right]
         selected = [.left: .spaces]
         widths = Self.defaultWidths
     }

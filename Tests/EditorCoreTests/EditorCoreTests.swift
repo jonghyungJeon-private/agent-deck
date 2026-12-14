@@ -21,26 +21,26 @@ final class LineDiffTests: XCTestCase {
     }
 
     func testAddedModifiedDeletedInMiddle() {
-        XCTAssertEqual(diff("a\nb\nc\n", "a\nb\nx\ny\nc\n"), [LineChange(.added, start: 2, count: 2)])
-        XCTAssertEqual(diff("a\nb\nc\n", "a\nB\nc\n"), [LineChange(.modified, start: 1, count: 1)])
-        XCTAssertEqual(diff("a\nb\nc\n", "a\nc\n"), [LineChange(.deleted, start: 1, count: 0)])
+        XCTAssertEqual(diff("a\nb\nc\n", "a\nb\nx\ny\nc\n"), [LineChange(.added, start: 2, count: 2, oldStart: 2, oldCount: 0)])
+        XCTAssertEqual(diff("a\nb\nc\n", "a\nB\nc\n"), [LineChange(.modified, start: 1, count: 1, oldStart: 1, oldCount: 1)])
+        XCTAssertEqual(diff("a\nb\nc\n", "a\nc\n"), [LineChange(.deleted, start: 1, count: 0, oldStart: 1, oldCount: 1)])
     }
 
     func testChangesAtFileStartAndEnd() {
-        XCTAssertEqual(diff("a\nb\n", "new\na\nb\n"), [LineChange(.added, start: 0, count: 1)])
-        XCTAssertEqual(diff("a\nb\n", "b\n"), [LineChange(.deleted, start: 0, count: 0)])
-        XCTAssertEqual(diff("a\nb\n", "a\nb\nc\n"), [LineChange(.added, start: 2, count: 1)])
+        XCTAssertEqual(diff("a\nb\n", "new\na\nb\n"), [LineChange(.added, start: 0, count: 1, oldStart: 0, oldCount: 0)])
+        XCTAssertEqual(diff("a\nb\n", "b\n"), [LineChange(.deleted, start: 0, count: 0, oldStart: 0, oldCount: 1)])
+        XCTAssertEqual(diff("a\nb\n", "a\nb\nc\n"), [LineChange(.added, start: 2, count: 1, oldStart: 2, oldCount: 0)])
         // 끝 줄을 지우면 표시는 줄 수(= 마지막 줄 아래)
-        XCTAssertEqual(diff("a\nb\nc\n", "a\nb\n"), [LineChange(.deleted, start: 2, count: 0)])
-        XCTAssertEqual(diff("a\nb\n", "A\nb\n"), [LineChange(.modified, start: 0, count: 1)])
-        XCTAssertEqual(diff("a\nb\n", "a\nB\n"), [LineChange(.modified, start: 1, count: 1)])
+        XCTAssertEqual(diff("a\nb\nc\n", "a\nb\n"), [LineChange(.deleted, start: 2, count: 0, oldStart: 2, oldCount: 1)])
+        XCTAssertEqual(diff("a\nb\n", "A\nb\n"), [LineChange(.modified, start: 0, count: 1, oldStart: 0, oldCount: 1)])
+        XCTAssertEqual(diff("a\nb\n", "a\nB\n"), [LineChange(.modified, start: 1, count: 1, oldStart: 1, oldCount: 1)])
     }
 
     func testEmptyFiles() {
-        XCTAssertEqual(diff("", "a\nb\n"), [LineChange(.added, start: 0, count: 2)])
-        XCTAssertEqual(diff("a\nb\n", ""), [LineChange(.deleted, start: 0, count: 0)])
+        XCTAssertEqual(diff("", "a\nb\n"), [LineChange(.added, start: 0, count: 2, oldStart: 0, oldCount: 0)])
+        XCTAssertEqual(diff("a\nb\n", ""), [LineChange(.deleted, start: 0, count: 0, oldStart: 0, oldCount: 2)])
         XCTAssertEqual(LineDiff.allAdded(lineCount: 0), [])
-        XCTAssertEqual(LineDiff.allAdded(lineCount: 3), [LineChange(.added, start: 0, count: 3)])
+        XCTAssertEqual(LineDiff.allAdded(lineCount: 3), [LineChange(.added, start: 0, count: 3, oldStart: 0, oldCount: 0)])
     }
 
     func testTrailingNewlineOnlyIsNotAChange() {
@@ -58,23 +58,90 @@ final class LineDiffTests: XCTestCase {
         lines.insert("extra", at: 8)  // 새 줄
         let current = lines.joined(separator: "\n") + "\n"
         XCTAssertEqual(diff(base, current), [
-            LineChange(.modified, start: 1, count: 1),
-            LineChange(.deleted, start: 5, count: 0),
-            LineChange(.added, start: 8, count: 1),
+            LineChange(.modified, start: 1, count: 1, oldStart: 1, oldCount: 1),
+            LineChange(.deleted, start: 5, count: 0, oldStart: 5, oldCount: 1),
+            LineChange(.added, start: 8, count: 1, oldStart: 9, oldCount: 0),
         ])
     }
 
     func testModifiedBlockWithMoreLines() {
         // 두 줄을 세 줄로 바꿈 → 바뀐 덩어리 하나(새 줄 세 개)
-        XCTAssertEqual(diff("a\nb\nc\nd\n", "a\nx\ny\nz\nd\n"), [LineChange(.modified, start: 1, count: 3)])
+        XCTAssertEqual(diff("a\nb\nc\nd\n", "a\nx\ny\nz\nd\n"), [LineChange(.modified, start: 1, count: 3, oldStart: 1, oldCount: 2)])
     }
 
     func testCapFallsBackToOneModifiedBlock() {
         let old: [Int32] = Array(0..<100)
         let new: [Int32] = Array(1000..<1100)
-        XCTAssertEqual(LineDiff.changes(old: old, new: new, maxEdits: 10), [LineChange(.modified, start: 0, count: 100)])
+        XCTAssertEqual(LineDiff.changes(old: old, new: new, maxEdits: 10), [LineChange(.modified, start: 0, count: 100, oldStart: 0, oldCount: 100)])
         // 상한이 넉넉하면 같은 결과를 Myers 로
-        XCTAssertEqual(LineDiff.changes(old: old, new: new, maxEdits: 1000), [LineChange(.modified, start: 0, count: 100)])
+        XCTAssertEqual(LineDiff.changes(old: old, new: new, maxEdits: 1000), [LineChange(.modified, start: 0, count: 100, oldStart: 0, oldCount: 100)])
+    }
+
+    func testOldLinesAndRevert() {
+        let base = "a\nb\nc\nd\n"
+        let bytes = Array(base.utf8)
+        func apply(_ current: String) -> String {
+            // 아래 덩어리부터 되돌려 위쪽 위치가 어긋나지 않게
+            var text = current
+            for change in diff(base, current).reversed() {
+                let edit = LineDiff.revert(change, oldLines: LineDiff.oldLines(change, base: bytes), current: text as NSString)
+                text = (text as NSString).replacingCharacters(in: edit.range, with: edit.text)
+            }
+            return text
+        }
+        let modified = diff(base, "a\nX\nY\nd\n")
+        XCTAssertEqual(LineDiff.oldLines(modified[0], base: bytes), ["b", "c"])
+        XCTAssertEqual(LineDiff.revert(modified[0], oldLines: ["b", "c"], current: "a\nX\nY\nd\n"),
+                       LineRevert(range: NSRange(location: 2, length: 4), text: "b\nc\n"))
+        XCTAssertEqual(apply("a\nX\nY\nd\n"), base)
+        XCTAssertEqual(apply("a\nd\n"), base)          // 지운 줄 다시 넣기
+        XCTAssertEqual(apply("a\nb\nnew\nc\nd\n"), base) // 넣은 줄 빼기
+        XCTAssertEqual(apply("a\nb\nc\n"), base)       // 끝 줄
+        XCTAssertEqual(apply(""), base)                 // 다 지움
+        XCTAssertEqual(apply("z\na\nb\nc\nd\n"), base)
+        // 끝에 줄바꿈이 없는 글은 없는 채로
+        XCTAssertEqual(apply("a\nb\nc\nX"), "a\nb\nc\nd")
+        XCTAssertEqual(apply("a\nb\nc"), "a\nb\nc\nd")
+        XCTAssertEqual(apply("a\nb\nc\nd\ne"), "a\nb\nc\nd")
+        // \r\n 기준도 글(\n)로 되돌린다
+        XCTAssertEqual(LineDiff.oldLines(LineChange(.deleted, start: 0, count: 0, oldStart: 0, oldCount: 2), base: Array("x\r\ny\r\n".utf8)),
+                       ["x", "y"])
+    }
+
+    func testLineMappingBetweenSides() {
+        // 기준 a b c d e → 지금 a X d e f  (b,c → X 바뀜, f 추가)
+        let changes = diff("a\nb\nc\nd\ne\n", "a\nX\nd\ne\nf\n")
+        XCTAssertEqual(changes.map(\.mirrored).map(\.kind), [.modified, .added])
+        XCTAssertEqual(LineDiff.oldLine(forNew: 0, changes: changes), 0)
+        XCTAssertEqual(LineDiff.oldLine(forNew: 1, changes: changes), 1)
+        XCTAssertEqual(LineDiff.oldLine(forNew: 2, changes: changes), 3)
+        XCTAssertEqual(LineDiff.oldLine(forNew: 4, changes: changes), 5)
+        XCTAssertEqual(LineDiff.newLine(forOld: 2, changes: changes), 1)
+        XCTAssertEqual(LineDiff.newLine(forOld: 3, changes: changes), 2)
+        XCTAssertEqual(LineDiff.newLine(forOld: 4, changes: changes), 3)
+    }
+
+    func testRandomEditsRevertToBase() {
+        var generator = SystemRandomNumberGenerator()
+        let words = ["a", "b", "c", "d", "e", "f"]
+        for _ in 0..<200 {
+            let old = (0..<Int.random(in: 0..<15, using: &generator)).map { _ in words.randomElement(using: &generator)! }
+            var new = old
+            for _ in 0..<Int.random(in: 0..<5, using: &generator) {
+                switch Int.random(in: 0..<3, using: &generator) {
+                case 0 where !new.isEmpty: new.remove(at: Int.random(in: 0..<new.count, using: &generator))
+                case 1: new.insert("n", at: Int.random(in: 0...new.count, using: &generator))
+                default: if !new.isEmpty { new[Int.random(in: 0..<new.count, using: &generator)] = "m" }
+                }
+            }
+            let base = old.map { $0 + "\n" }.joined()
+            var text = new.map { $0 + "\n" }.joined()
+            for change in LineDiff.changes(base: base, current: text).reversed() {
+                let edit = LineDiff.revert(change, oldLines: LineDiff.oldLines(change, base: Array(base.utf8)), current: text as NSString)
+                text = (text as NSString).replacingCharacters(in: edit.range, with: edit.text)
+            }
+            XCTAssertEqual(text, base, "\(old) → \(new)")
+        }
     }
 
     func testRandomEditsMatchLineCounts() {

@@ -66,6 +66,18 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
     private(set) var lines = LineIndex()
     private(set) var changes: [LineChange] = []
     private(set) var base: Base = .unknown
+    /// 기준(HEAD) 글 바이트(추적 중인 파일일 때만)
+    var baseBytes: [UInt8]? {
+        if case .text(let bytes) = base { return bytes }
+        return nil
+    }
+    /// 새 파일(추적 안 함) — 모든 줄이 추가
+    var baseIsUntracked: Bool {
+        if case .untracked = base { return true }
+        return false
+    }
+    /// 편집 뒤 표시를 아직 다시 계산하지 않음(그동안 changes 는 지금 글과 어긋날 수 있다)
+    private(set) var changesPending = false
     /// 커서 위치(뷰를 다시 만들 때·앱을 다시 켤 때)
     var cursor: Int
     /// 읽어 들인 바이트 수(표시 제한 판단)
@@ -229,6 +241,7 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
         content = .unloaded
         base = .unknown
         changes = []
+        changesPending = false
         lines = LineIndex()
         generation += 1
         session += 1
@@ -248,6 +261,7 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
 
     /// 표시 다시 계산(편집 뒤 약 0.3초 모아서, 백그라운드). 저장한 내용과 같아졌으면(되돌리기) "바뀜"도 푼다.
     func scheduleDiff(delay: TimeInterval = 0.3) {
+        changesPending = true
         diffWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.runDiff() }
         diffWork = work
@@ -284,6 +298,7 @@ final class EditorDocument: NSObject, NSTextStorageDelegate {
             DispatchQueue.main.async {
                 guard let self, generation == self.generation else { return }
                 if clean { self.isDirty = false }
+                if result != nil || !markers { self.changesPending = false }
                 if let result, result != self.changes {
                     self.changes = result
                     self.notify(.markers)

@@ -143,12 +143,13 @@ final class GitStatusParserTests: XCTestCase {
 final class ToolLayoutTests: XCTestCase {
     func testDefaultsBothLeftSpacesSelected() {
         let layout = ToolLayout()
-        XCTAssertEqual(layout.tools(in: .left), [.spaces, .files])
+        XCTAssertEqual(layout.tools(in: .left), [.spaces, .files, .git])
         XCTAssertEqual(layout.tools(in: .right), [])
         XCTAssertEqual(layout.visibleTool(in: .left), .spaces)
         XCTAssertNil(layout.visibleTool(in: .right))
         XCTAssertTrue(layout.isVisible(.spaces))
         XCTAssertFalse(layout.isVisible(.files))
+        XCTAssertFalse(layout.isVisible(.git))
     }
 
     func testToggleCycle() {
@@ -170,7 +171,7 @@ final class ToolLayoutTests: XCTestCase {
     func testMoveRememberSideAndHide() {
         var layout = ToolLayout()
         layout.move(.files, to: .right)
-        XCTAssertEqual(layout.tools(in: .left), [.spaces])
+        XCTAssertEqual(layout.tools(in: .left), [.spaces, .git])
         XCTAssertEqual(layout.visibleTool(in: .right), .files)
         XCTAssertEqual(layout.visibleTool(in: .left), .spaces)
         layout.toggle(.files) // 고른 상태라 숨김
@@ -178,8 +179,10 @@ final class ToolLayoutTests: XCTestCase {
         XCTAssertNil(layout.visibleTool(in: .right))
         layout.toggle(.files) // 오른쪽으로 돌아온다
         XCTAssertEqual(layout.side(of: .files), .right)
-        // spaces 숨기면 왼쪽은 빈다
+        // spaces 를 숨기면 같은 도크에 남은 git 이 보인다. git 까지 숨기면 왼쪽은 빈다
         layout.move(.spaces, to: .hidden)
+        XCTAssertEqual(layout.visibleTool(in: .left), .git)
+        layout.move(.git, to: .hidden)
         XCTAssertNil(layout.visibleTool(in: .left))
         layout.toggle(.spaces)
         XCTAssertEqual(layout.side(of: .spaces), .left)
@@ -193,6 +196,8 @@ final class ToolLayoutTests: XCTestCase {
         layout.move(.spaces, to: .right)
         XCTAssertEqual(layout.tools(in: .right), [.spaces, .files])
         XCTAssertEqual(layout.visibleTool(in: .right), .spaces)
+        XCTAssertEqual(layout.visibleTool(in: .left), .git) // 왼쪽에 남은 git
+        layout.move(.git, to: .right)
         XCTAssertNil(layout.visibleTool(in: .left))
     }
 
@@ -260,7 +265,7 @@ extension ToolLayoutTests {
     /// 0.11.2 의 하위 에이전트 도구("agents")는 없어졌다: 예전 ui.json 에 들어 있어도 읽기가 깨지지 않고 조용히 무시된다
     func testLegacyAgentsToolInUIFileIsIgnored() throws {
         XCTAssertNil(ToolID(rawValue: "agents"))
-        XCTAssertEqual(ToolID.allCases, [.spaces, .files, .browser])
+        XCTAssertEqual(ToolID.allCases, [.spaces, .files, .git, .browser])
         let old = #"{"version":1,"tools":{"spaces":"left","files":"left","browser":"hidden","agents":"right"},"lastSides":{"agents":"right","browser":"right"},"selected":{"left":"files","right":"agents"},"widths":{"left":300,"right":420},"fontSize":15}"#
         let layout = try JSONDecoder().decode(ToolLayout.self, from: Data(old.utf8))
         XCTAssertEqual(layout.side(of: .spaces), .left)
