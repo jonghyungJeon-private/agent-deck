@@ -1435,6 +1435,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case "browser-watch":
             // browser-watch <targetId 앞부분|t3|이름|follow>: 탭 칩 누르기
             model.browserWindows.targetPane?.debugWatch(argument)
+        case "browser-nav":
+            // browser-nav <back|forward|reload|address|go 주소·검색어>: 머리 줄 이동 단추·주소창(⌘L)과 같은 길 — 에이전트가 쥐고 있으면 제어를 먼저 가져온다
+            model.browserWindows.targetPane?.debugNavigate(argument)
+        case "browser-nav-state":
+            // 주소창·이동 단추(켜짐)·기록(지금/개수)·제어를 기다리는 이동
+            print("browser-nav " + (model.browserWindows.targetPane?.debugNavState ?? "no browser window"))
+            fflush(stdout)
         case "browser-notice":
             // 맨 앞 브라우저 창의 화면 위 카드(대화상자·응답 없는 탭)
             print("browser-notice " + (model.browserWindows.targetPane?.debugNotice ?? "no browser window"))

@@ -330,6 +330,36 @@ public final class ScreencastStream {
         if changed { onUnresponsive?(target, !answered) }
     }
 
+    /// `target` 이 보는 탭이면 그 주소로 옮긴다(누른 뒤 다른 탭으로 옮겼으면 아무것도 하지 않는다).
+    /// 이동을 시작하지 못했으면 그 까닭(Chrome 의 errorText — net::ERR_NAME_NOT_RESOLVED 등), 시작했으면 nil
+    public func navigate(target: String, url: String) async -> String? {
+        guard let session = lock.locked({ targetId == target ? sessionId : nil }) else { return nil }
+        do {
+            let result = try await client.send("Page.navigate", ["url": url], sessionId: session, timeout: 10)
+            let error = result["errorText"] as? String
+            return error?.isEmpty == false ? error : nil
+        } catch CDPError.timeout {
+            return nil // 느린 페이지: 이동은 시작됐다(그림이 따라온다)
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    /// `target` 탭의 이동 기록(보는 탭일 때만 — 못 읽으면 nil). 브라우저가 답하는 요청이라 페이지가 막혀 있어도 온다
+    public func history(target: String) async -> NavigationHistory? {
+        guard let session = lock.locked({ targetId == target ? sessionId : nil }),
+              let result = try? await client.send("Page.getNavigationHistory", sessionId: session, timeout: 3) else { return nil }
+        return NavigationHistory(cdp: result)
+    }
+
+    /// `target` 탭의 기록에서 offset 만큼(-1 = 뒤로, +1 = 앞으로) 옮긴다. 그 기록이 없으면 false
+    @discardableResult
+    public func go(target: String, offset: Int) async -> Bool {
+        guard let entry = await history(target: target)?.entry(offset: offset),
+              let session = lock.locked({ targetId == target ? sessionId : nil }) else { return false }
+        return (try? await client.send("Page.navigateToHistoryEntry", ["entryId": entry.id], sessionId: session)) != nil
+    }
+
     /// 탭이 닫혔거나(targetDestroyed) 그 연결이 끊겼다(detachedFromTarget) — 닫힌 탭은 대화상자 닫힘 알림 없이 사라질 수 있다.
     /// 그 연결로는 더 답할 수 없으니 그 탭의 대화상자·남겨 둔 연결을 잊는다.
     private func forget(_ event: CDPEvent) {

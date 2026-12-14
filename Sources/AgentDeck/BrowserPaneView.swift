@@ -9,14 +9,19 @@ import TermWire
 /// 브라우저는 에이전트가 `abx` 를 처음 쓸 때 창 없이 뜬다.
 final class BrowserPaneView: NSView {
     let owner: String
-    /// 머리 줄 가운데: 페이지 제목(textPrimary)과 주소(textSecondary) — 줄이 모자라면 주소가 먼저 줄어든다
+    /// 머리 줄 가운데: 페이지 제목(textPrimary)과 주소창(textSecondary — 누르면 편집) — 줄이 모자라면 주소가 먼저 줄어든다
     private let titleLabel = NSTextField(labelWithString: "")
-    private let urlLabel = NSTextField(labelWithString: "")
+    private let address = BrowserAddressField()
     private let header = NSStackView()
+    /// 머리 줄 앞(상태 알약 뒤): 뒤로·앞으로·새로고침. 브라우저가 떠 있을 때만 보인다
+    private let navBar = NSStackView()
+    private let backButton = FloatIconButton(symbol: "chevron.left", tip: "뒤로")
+    private let forwardButton = FloatIconButton(symbol: "chevron.right", tip: "앞으로")
+    private let reloadButton = FloatIconButton(symbol: "arrow.clockwise", tip: "새로고침 (⌘R)")
     /// 머리 줄 맨 앞의 상태 알약(화면 제목 줄의 브라우저 칩과 같은 모양·색): AI 제어 중·내가 조작 중·쉬는 중…
     private let statePill = BrowserChipView()
-    private var headerAfterPill: NSLayoutConstraint!
-    private var headerAtEdge: NSLayoutConstraint!
+    /// 이동 단추 줄·머리 줄의 앞 자리(알약이 있으면 그 뒤, 이동 단추가 있으면 그 뒤 — placeHeader)
+    private var headerLeading: [NSLayoutConstraint] = []
     private let controlButton = PillButton(title: "", target: nil, action: nil)
     /// 별도 창 머리 줄의 "⋯" 메뉴 버튼: 세션 창 안으로 보기와 다른 창 위에 띄우기(일반 창·AgentDeck 쓸 때만 위·항상 위) — 메뉴는 BrowserWindows 가 만든다.
     /// 세션 창 안 작은 창에서는 같은 일을 작은 창 제목 줄 버튼(별도 창으로 떼기·크게·✕)이 하므로 숨긴다.
@@ -34,7 +39,10 @@ final class BrowserPaneView: NSView {
     }
 
     /// 글꼴 크기 배율이 바뀜: "⋯" 버튼 크기·그림
-    func scaleChanged() { displayButton.scaleChanged(); deviceButton.scaleChanged(); updateDeviceButton() }
+    func scaleChanged() {
+        displayButton.scaleChanged(); deviceButton.scaleChanged(); updateDeviceButton()
+        [backButton, forwardButton, reloadButton].forEach { $0.scaleChanged() }
+    }
 
     /// 사람이 이 칸 안을 눌렀거나 제어를 가져왔다(작은 창 자동 닫기를 막는다 — 보기만 한 것은 아님)
     var onUserInteraction: (() -> Void)?
@@ -127,14 +135,28 @@ final class BrowserPaneView: NSView {
         titleLabel.textColor = TermAppearance.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        urlLabel.font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.secondary))
-        urlLabel.textColor = TermAppearance.textSecondary
-        urlLabel.lineBreakMode = .byTruncatingMiddle
-        urlLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        address.onSubmit = { [weak self] text in self?.submitAddress(text) }
+        address.onCancel = { [weak self] in self?.leaveAddress() }
+        address.onEditing = { [weak self] editing in
+            guard let self else { return }
+            if editing { self.onUserInteraction?() }
+            // 편집하는 동안은 제목을 접어 주소창을 넓힌다
+            self.titleLabel.isHidden = editing || self.titleLabel.stringValue.isEmpty
+        }
         header.orientation = .horizontal
         header.spacing = Space.sm
         header.alignment = .firstBaseline
-        header.setViews([titleLabel, urlLabel], in: .leading)
+        header.setViews([titleLabel, address], in: .leading)
+        navBar.orientation = .horizontal
+        navBar.spacing = 2
+        navBar.setViews([backButton, forwardButton, reloadButton], in: .leading)
+        backButton.target = self
+        backButton.action = #selector(goBack)
+        forwardButton.target = self
+        forwardButton.action = #selector(goForward)
+        reloadButton.target = self
+        reloadButton.action = #selector(reloadPage)
+        navBar.isHidden = true
         header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusBar.wantsLayer = true
         statusLine.font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.secondary))
@@ -175,18 +197,16 @@ final class BrowserPaneView: NSView {
         tabScroll.isHidden = true
         notice.isHidden = true
         notice.onAnswer = { [weak self] accept, text in self?.answerNotice(accept: accept, text: text) }
-        for view in [statePill, header, deviceButton, displayButton, controlButton, tabScroll, screen, statusBar, placeholder, wakeButton, notice] {
+        for view in [statePill, navBar, header, deviceButton, displayButton, controlButton, tabScroll, screen, statusBar, placeholder, wakeButton, notice] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         tabBarHeight = tabScroll.heightAnchor.constraint(equalToConstant: 0)
-        headerAfterPill = header.leadingAnchor.constraint(equalTo: statePill.trailingAnchor, constant: Space.sm)
-        headerAtEdge = header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.sm)
         NSLayoutConstraint.activate([
             statePill.centerYAnchor.constraint(equalTo: controlButton.centerYAnchor),
             statePill.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.sm),
             header.centerYAnchor.constraint(equalTo: controlButton.centerYAnchor),
-            headerAtEdge,
+            navBar.centerYAnchor.constraint(equalTo: controlButton.centerYAnchor),
             header.trailingAnchor.constraint(lessThanOrEqualTo: deviceButton.leadingAnchor, constant: -Space.sm),
             deviceButton.centerYAnchor.constraint(equalTo: controlButton.centerYAnchor),
             displayButton.centerYAnchor.constraint(equalTo: controlButton.centerYAnchor),
@@ -224,6 +244,7 @@ final class BrowserPaneView: NSView {
         deviceAfterDisplay = deviceButton.trailingAnchor.constraint(equalTo: displayButton.leadingAnchor, constant: -Space.xs)
         deviceAtControl = deviceButton.trailingAnchor.constraint(equalTo: controlButton.leadingAnchor, constant: -Space.sm)
         updateDisplayButton()
+        placeHeader()
         show(.waiting("브라우저를 찾는 중…"))
     }
 
@@ -316,6 +337,7 @@ final class BrowserPaneView: NSView {
         feed.onPage = { [weak self] url, title in
             self?.page = (url, title)
             if let status = self?.lastStatus { self?.show(.live(status)) }
+            self?.refreshHistory() // 주소가 바뀌면 뒤로·앞으로 기록도
         }
         feed.onTabs = { [weak self] chips, pinned in self?.showTabs(chips, pinned: pinned) }
         feed.onCursor = { [weak self] cursor in self?.offerCursor(cursor) }
@@ -457,6 +479,7 @@ final class BrowserPaneView: NSView {
             screen.deviceKind = nil
             updateDeviceButton()
             setHeader(title: "브라우저", url: nil)
+            setNavigation(false)
             blankPage = false
             // 브라우저가 없다: 예전 상태(AI 가 쓰는 중 등)를 상태 줄에 남기지 않는다
             lastStatus = nil
@@ -495,6 +518,7 @@ final class BrowserPaneView: NSView {
             let title = shown.flatMap { $0.0.contains($0.1) ? nil : $0.1 }
             // 탭이 여럿이면 아래 탭 칩 줄이 그 수를 보인다(머리 줄에는 제목과 주소만)
             if blank { setHeader(title: "빈 탭", url: nil) } else { setHeader(title: title, url: shown?.0) }
+            setNavigation(true)
             setControl(status.control)
             updateDeviceButton()
         }
@@ -531,6 +555,7 @@ final class BrowserPaneView: NSView {
         case _ where requesting:
             // 누른 뒤 답을 기다리는 중: 입력은 이미 막혔거나 아직이다 — 그렇다고 말한다
             text = givingBack ? "에이전트에게 넘기는 중…" : "제어 가져오는 중… 에이전트가 하던 동작이 끝나면 넘어옵니다"
+                + (pendingMove != nil ? " · 받으면 이동합니다" : "")
         case .agent?:
             if let other = agentElsewhere {
                 text = "에이전트가 다른 탭(\(other))에서 작업 중 · 이 탭은 보기만 할 수 있습니다"
@@ -542,7 +567,7 @@ final class BrowserPaneView: NSView {
         case .waiting(let message)?:
             text = (message.isEmpty ? "" : message + " — ") + "끝나면 \u{201C}에이전트에게 돌려주기\u{201D}"
         case .switching?:
-            text = "에이전트가 하던 동작이 끝나기를 기다립니다"
+            text = "에이전트가 하던 동작이 끝나기를 기다립니다" + (pendingMove != nil ? " · 제어를 받으면 이동합니다" : "")
         case .idle?:
             text = "페이지를 눌러 보려면 \u{201C}제어 가져오기\u{201D}"
         case nil:
@@ -564,26 +589,36 @@ final class BrowserPaneView: NSView {
         let title = title?.isEmpty == false ? title : nil
         let url = url?.isEmpty == false ? url : nil
         titleLabel.stringValue = title ?? ""
-        urlLabel.stringValue = url ?? ""
-        titleLabel.isHidden = title == nil
-        urlLabel.isHidden = url == nil
+        titleLabel.isHidden = title == nil || address.isEditing
         titleLabel.toolTip = title
-        urlLabel.toolTip = url
+        // 주소창은 브라우저가 떠 있으면 늘 있다(빈 탭이면 비어 있고 "주소 또는 검색어") — 편집 중이면 끝난 뒤에 보인다
+        address.address = url ?? ""
         // 제목이 없고 주소만 있으면 주소가 머리 줄의 이름이다
-        urlLabel.textColor = title == nil ? TermAppearance.textPrimary : TermAppearance.textSecondary
+        address.idleColor = title == nil ? TermAppearance.textPrimary : TermAppearance.textSecondary
     }
 
     private func setPill(_ indicator: BrowserIndicator?) {
         statePill.isHidden = indicator == nil
         if let indicator { statePill.indicator = indicator }
+        placeHeader()
+    }
+
+    /// 이동 단추 줄은 알약 뒤(알약이 없으면 칸 앞), 머리 줄은 이동 단추 뒤(단추가 없으면 그 자리)
+    private var placedHeader: (pill: Bool, nav: Bool)?
+
+    private func placeHeader() {
+        let state = (pill: !statePill.isHidden, nav: !navBar.isHidden)
+        guard placedHeader.map({ $0 != state }) ?? true else { return }
+        placedHeader = state
+        let start = state.pill ? statePill.trailingAnchor : leadingAnchor
         // 나가는 제약을 먼저 끈다(둘이 함께 켜진 순간이 없게)
-        if indicator == nil {
-            headerAfterPill.isActive = false
-            headerAtEdge.isActive = true
-        } else {
-            headerAtEdge.isActive = false
-            headerAfterPill.isActive = true
-        }
+        NSLayoutConstraint.deactivate(headerLeading)
+        headerLeading = [
+            navBar.leadingAnchor.constraint(equalTo: start, constant: Space.sm),
+            state.nav ? header.leadingAnchor.constraint(equalTo: navBar.trailingAnchor, constant: Space.sm)
+                : header.leadingAnchor.constraint(equalTo: start, constant: Space.sm),
+        ]
+        NSLayoutConstraint.activate(headerLeading)
     }
 
     // MARK: - 탭 칩
@@ -651,6 +686,8 @@ final class BrowserPaneView: NSView {
         }
         if shown != shownTarget {
             shownTarget = shown
+            history = nil
+            refreshHistory() // 뒤로·앞으로는 그 탭의 기록
             populatedBlank = nil
             screen.hideCursor() // 커서는 그 탭의 것
             // 빈 주소인 탭으로 옮겼다: 내용이 있는지 이제 본다 — 가만한 페이지는 다시 그리지 않는다
@@ -802,6 +839,9 @@ final class BrowserPaneView: NSView {
             : control == .user ? "에이전트에게 돌려주기" : "제어 가져오기"
         // 버튼 색 = 누르면 넘어갈 쪽: 가져오기는 주 버튼 색(accentFill), 돌려주기는 AI 색(agent)
         controlButton.style = control == .user ? .agent : .primary
+        if control == nil { pendingMove = nil } // 브라우저가 없어졌다
+        updateNavButtons() // 단추 풍선 도움말(제어를 가져온 뒤)
+        runPendingMove()
     }
 
     /// 돌려주는 중: abx resume 이 끝나기 전부터 입력을 막는다(돌려준 뒤 AI 동작에 사람 입력이 섞이지 않게)
@@ -816,9 +856,12 @@ final class BrowserPaneView: NSView {
         let done: () -> Void = { [weak self] in
             self?.requesting = false
             self?.givingBack = false
+            // 제어를 받으면 할 이동: 사람 차례라는 상태는 이 답보다 조금 늦게 올 수 있어 잠깐만 더 기다린다
+            if self?.pendingMove != nil { self?.pendingMove?.until = Date().addingTimeInterval(3) }
             self?.setControl(self?.control)
         }
         if control == .user {
+            pendingMove = nil
             screen.releaseInput() // 누르던 버튼·조합 중 글자를 먼저 정리하고
             givingBack = true     // 이 순간부터 입력을 버린 뒤
             feed.giveBack(completion: done) // 돌려준다
@@ -933,6 +976,153 @@ final class BrowserPaneView: NSView {
     @objc private func showDisplayMenu() {
         guard let menu = displayMenu?() else { return }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: displayButton.bounds.height + 2), in: displayButton)
+    }
+
+    // MARK: - 이동(주소창·뒤로·앞으로·새로고침)
+
+    /// 보는 탭의 이동 기록(뒤로·앞으로 단추를 켤지) — 탭을 옮기거나 주소가 바뀌면 다시 읽는다
+    private var history: NavigationHistory?
+    /// 늦게 온 옛 답이 새 답을 덮지 않게
+    private var historySeq = 0
+
+    /// 제어를 받은 뒤 할 이동. 에이전트가 쥐고 있거나 아무도 쥐지 않았을 때 누르면(페이지 입력과 같은 규칙 — 사람이 제어를 가진 동안만)
+    /// "제어 가져오기"(abx handoff)를 먼저 하고, 사람 차례가 되면 그때 한다. 누른 탭이 아직 보는 탭일 때만.
+    private struct PendingMove {
+        let move: PageMove
+        let target: String
+        /// 이때까지 사람 차례가 안 되면 버린다(가져오는 중에는 끝없이 — 가져오기가 끝나면 몇 초만)
+        var until: Date
+    }
+    private var pendingMove: PendingMove?
+
+    /// 브라우저가 떠 있을 때만 이동 단추·주소창을 보인다
+    private func setNavigation(_ visible: Bool) {
+        if navBar.isHidden == visible {
+            if !visible, address.isEditing { leaveAddress() }
+            navBar.isHidden = !visible
+            address.isHidden = !visible
+            placeHeader()
+        }
+        if !visible { history = nil; pendingMove = nil }
+        updateNavButtons()
+    }
+
+    private func updateNavButtons() {
+        let live = !navBar.isHidden && shownTarget != nil
+        // 에이전트가 쥐고 있으면 누를 때 제어를 먼저 가져온다고 알린다
+        let after = control == .user ? "" : " — 제어를 가져온 뒤"
+        for (button, on, tip) in [(backButton, live && history?.canGoBack == true, "뒤로"),
+                                  (forwardButton, live && history?.canGoForward == true, "앞으로"),
+                                  (reloadButton, live, "새로고침 (⌘R)")] {
+            button.isEnabled = on
+            button.alphaValue = on ? 1 : 0.4
+            button.toolTip = tip + after
+        }
+    }
+
+    private func refreshHistory() {
+        guard let feed else { return }
+        historySeq += 1
+        let seq = historySeq
+        feed.history { [weak self] history in
+            guard let self, self.feed === feed, self.historySeq == seq else { return }
+            self.history = history
+            self.updateNavButtons()
+        }
+    }
+
+    @objc private func goBack() { move(.back) }
+    @objc private func goForward() { move(.forward) }
+    @objc private func reloadPage() { move(.reload) }
+
+    /// 주소창에서 Enter: 갈 주소로 바꿔(스킴 없으면 https://, 도메인 같지 않으면 검색) 화면으로 포커스를 돌리고 옮긴다
+    private func submitAddress(_ text: String) {
+        let url = AddressInput.destination(text)
+        leaveAddress()
+        if let url { move(.open(url)) }
+    }
+
+    /// 주소창 편집을 끝낸다(Esc·Enter): 포커스는 화면으로, 주소창은 지금 주소로
+    private func leaveAddress() {
+        window?.makeFirstResponder(screen)
+    }
+
+    /// ⌘L: 주소창을 전체 고른 채 편집
+    private func focusAddress() {
+        guard !navBar.isHidden else { return }
+        onUserInteraction?()
+        // 이미 편집 중이면 친 글을 두고 전체만 다시 고른다
+        if address.isEditing { address.currentEditor()?.selectAll(nil) } else { window?.makeFirstResponder(address) }
+    }
+
+    /// 이동 하나. 사람이 제어를 가졌으면 바로, 아니면 제어를 먼저 가져오고(toggleControl — 머리 줄 버튼과 같은 길) 받으면 한다.
+    /// 에이전트가 다른 탭에서 일하는 중이어도, 아무도 쥐지 않았어도(idle) 먼저 가져온다 — 에이전트가 모르게 페이지가 바뀌지 않게.
+    private func move(_ move: PageMove) {
+        guard let feed, let target = shownTarget, control != nil, !navBar.isHidden else { return }
+        onUserInteraction?()
+        if acceptsInput { perform(move, feed: feed, target: target); return }
+        guard !givingBack else { return } // 돌려주는 중의 늦은 누름은 버린다(입력과 같게)
+        // 다른 곳(다른 칸·메뉴)에서 가져오기를 이미 요청해 기다리는 중이면 또 요청하지 않고 끝나길 기다린다(abx handoff 는 330초까지)
+        let elsewhere = control == .switching && !requesting
+        pendingMove = PendingMove(move: move, target: target, until: elsewhere ? Date().addingTimeInterval(330) : .distantFuture)
+        if requesting || elsewhere { updateStatusLine() } else { toggleControl() }
+    }
+
+    private func perform(_ move: PageMove, feed: BrowserFeed, target: String) {
+        feed.navigate(move, target: target) { [weak self] failure in
+            guard let self, let failure else { return }
+            self.note("이동하지 못했습니다: \(failure)")
+        }
+    }
+
+    /// 제어를 받았으면 기다리던 이동을 한다(setControl 이 부른다)
+    private func runPendingMove() {
+        guard let pending = pendingMove else { return }
+        guard Date() < pending.until else { pendingMove = nil; updateStatusLine(); return }
+        guard !requesting, acceptsInput, let feed else { return }
+        pendingMove = nil
+        guard pending.target == shownTarget else { note("보는 탭이 바뀌어 이동하지 않았습니다"); return }
+        perform(pending.move, feed: feed, target: pending.target)
+    }
+
+    /// 상태 줄에 5초 동안 보일 말
+    private func note(_ text: String) {
+        transientNote = (text, Date().addingTimeInterval(5))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.1) { [weak self] in self?.updateStatusLine() }
+        updateStatusLine()
+    }
+
+    /// 이 칸에 키보드 포커스가 있을 때만(화면·주소창): ⌘L 주소창, ⌘R 새로고침 — 키 위치로(한글 입력 중에도).
+    /// ⌘[ ⌘] 는 받지 않는다: 앱이 이미 이전·다음 세션(보기 메뉴·세션 창 단축키)과 편집기 뒤로·앞으로(이동 메뉴)에 쓴다 — 뒤로·앞으로는 머리 줄 단추로
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard event.type == .keyDown, mods == .command, !navBar.isHidden,
+              (window?.firstResponder as? NSView)?.isDescendant(of: self) == true else { return super.performKeyEquivalent(with: event) }
+        switch event.keyCode {
+        case 37: focusAddress(); return true // ⌘L
+        case 15: move(.reload); return true  // ⌘R
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    /// 시험 명령 `browser-nav <back|forward|reload|address|go 글>`: 머리 줄 단추·주소창과 같은 길
+    func debugNavigate(_ argument: String) {
+        let parts = argument.split(separator: " ", maxSplits: 1).map(String.init)
+        switch parts.first {
+        case "back": move(.back)
+        case "forward": move(.forward)
+        case "reload": move(.reload)
+        case "address": focusAddress()
+        case "go": if parts.count > 1 { submitAddress(parts[1]) }
+        default: break
+        }
+    }
+
+    /// 시험 명령 `browser-nav-state`
+    var debugNavState: String {
+        "address=\(address.address.isEmpty ? "-" : address.address) editing=\(address.isEditing) hidden=\(navBar.isHidden)"
+            + " back=\(backButton.isEnabled) forward=\(forwardButton.isEnabled) reload=\(reloadButton.isEnabled)"
+            + " history=\(history.map { "\($0.currentIndex)/\($0.entries.count)" } ?? "-") pending=\(pendingMove.map { "\($0.move)" } ?? "-")"
     }
 
     /// 메뉴·시험 명령용
@@ -2334,6 +2524,41 @@ final class BrowserFeed {
         abx(["resume"], timeout: 30) { [weak self] in
             self?.queue.async { self?.releasing = false }
             completion()
+        }
+    }
+
+    // MARK: - 이동(머리 줄의 주소창·뒤로·앞으로·새로고침)
+
+    /// 사람이 고른 이동을 그 탭에. 페이지 입력과 같은 규칙: 사람이 제어를 가진 동안만(뷰도 거르지만 상태가 막 바뀐 경우까지),
+    /// 돌려주는 중에는 버린다. `target`: 누른 때 보던 탭 — 그새 다른 탭으로 옮겼으면 아무것도 하지 않는다.
+    /// `completion`: 하지 못한 까닭(했으면 nil) — 메인 스레드에서
+    func navigate(_ move: PageMove, target: String, completion: @escaping (String?) -> Void) {
+        queue.async { [self] in
+            guard control == .user, !releasing, let stream else {
+                DispatchQueue.main.async { completion("제어가 사람에게 없습니다") }
+                return
+            }
+            Task {
+                var failure: String?
+                switch move {
+                case .open(let url): failure = await stream.navigate(target: target, url: url)
+                case .back: if await !stream.go(target: target, offset: -1) { failure = "뒤로 갈 기록이 없습니다" }
+                case .forward: if await !stream.go(target: target, offset: 1) { failure = "앞으로 갈 기록이 없습니다" }
+                case .reload: await stream.reload(target: target) // 응답 없는 탭 카드의 새로고침과 같은 길
+                }
+                DispatchQueue.main.async { completion(failure) }
+            }
+        }
+    }
+
+    /// 보는 탭의 이동 기록(뒤로·앞으로 단추) — 읽기라 제어와 상관없이. 못 읽으면 nil
+    func history(completion: @escaping (NavigationHistory?) -> Void) {
+        queue.async { [self] in
+            guard let stream, let target = stream.currentTarget else { DispatchQueue.main.async { completion(nil) }; return }
+            Task {
+                let history = await stream.history(target: target)
+                DispatchQueue.main.async { completion(history) }
+            }
         }
     }
 
