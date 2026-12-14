@@ -418,17 +418,54 @@ public final class ScreencastStream {
     }
 
     /// 지금 보는 탭의 창을 넓혀·줄여 페이지 크기(CSS 픽셀)를 `size` 로 맞춘다. 창 크기 = 페이지 + 창 테두리(주소창 자리 등)
-    /// 이므로 지금 차이를 재서 더한다. 같은 창의 탭은 모두 같은 크기가 된다. 성공하면 true.
+    /// 이므로 지금 차이를 재서 더한다(`windowInset`). 같은 창의 탭은 모두 같은 크기가 된다. 성공하면 true.
     @discardableResult
     public func fit(to size: CGSize) async -> Bool {
         guard let target = currentTarget,
               let window = try? await client.send("Browser.getWindowForTarget", ["targetId": target]),
-              let windowId = window["windowId"] as? Int,
-              let inset = await evaluate("[outerWidth - innerWidth, outerHeight - innerHeight]") as? [Int], inset.count == 2
+              let windowId = window["windowId"] as? Int
         else { return false }
-        let bounds: [String: Any] = ["width": Int(size.width.rounded()) + inset[0], "height": Int(size.height.rounded()) + inset[1],
+        let measured = await evaluate("[outerWidth - innerWidth, outerHeight - innerHeight]") as? [Int]
+        let inset = lock.locked { () -> (width: Int, height: Int) in
+            if let good = Self.plausibleInset(measured) { lastInset = good }
+            return lastInset ?? (0, 0)
+        }
+        let bounds: [String: Any] = ["width": Int(size.width.rounded()) + inset.width, "height": Int(size.height.rounded()) + inset.height,
                                      "windowState": "normal"]
         return (try? await client.send("Browser.setWindowBounds", ["windowId": windowId, "bounds": bounds])) != nil
+    }
+
+    /// 마지막으로 잰 그럴듯한 창 테두리(`windowInset`)
+    private var lastInset: (width: Int, height: Int)?
+
+    /// 창 테두리 = 창 크기 − 페이지 크기. 기기(폰·창 크기)를 흉내 내는 탭에서는 페이지 크기가 흉내 낸 크기라 이 차이가 음수이거나
+    /// 터무니없이 크다 — 그 값을 더해 맞추면 맞출 때마다 창이 줄어 Chrome 의 가장 작은 창(500×143)까지 가고, 그렇게 작은 창의
+    /// 페이지는 Chrome 이 숨은 것으로 쳐서 그리지 않아 칸에 납작한 옛 그림만 남았다(abx device 1440x900@1 뒤, 2026-12-14).
+    /// 그럴듯한 값(0…400)이면 그 값, 아니면 nil — 그때는 마지막으로 잰 값(없으면 0)을 쓴다.
+    public static func plausibleInset(_ measured: [Int]?) -> (width: Int, height: Int)? {
+        guard let m = measured, m.count == 2, (0...maxInset).contains(m[0]), (0...maxInset).contains(m[1]) else { return nil }
+        return (m[0], m[1])
+    }
+    static let maxInset = 400
+
+    /// Chrome 이 창을 줄일 수 있는 가장 작은 크기(500×143) 근처의 창: 그 안의 페이지는 숨은 것으로 쳐서 그리지 않는다
+    public static func tooSmallToShow(width: Int, height: Int) -> Bool { width <= 520 || height <= 240 }
+
+    /// 지금 보는 탭의 창이 너무 작아 페이지가 그려지지 않으면(`tooSmallToShow`) 보통 크기(1280×800 + 테두리)로 키운다.
+    /// 기기를 흉내 내는 탭은 크기를 맞추지 않으므로(페이지 크기는 abx 가 정한다) 예전에 줄어든 창이 그대로 남는다 — 그것만 바로잡는다.
+    /// 키웠으면 true.
+    @discardableResult
+    public func unshrink() async -> Bool {
+        guard let target = currentTarget,
+              let window = try? await client.send("Browser.getWindowForTarget", ["targetId": target]),
+              let windowId = window["windowId"] as? Int,
+              let bounds = window["bounds"] as? [String: Any],
+              let width = bounds["width"] as? Int, let height = bounds["height"] as? Int,
+              Self.tooSmallToShow(width: width, height: height)
+        else { return false }
+        let inset: (width: Int, height: Int) = lock.locked { lastInset } ?? (0, 0)
+        let grown: [String: Any] = ["width": 1280 + inset.width, "height": 800 + inset.height, "windowState": "normal"]
+        return (try? await client.send("Browser.setWindowBounds", ["windowId": windowId, "bounds": grown])) != nil
     }
 
     /// 탭의 주소·제목

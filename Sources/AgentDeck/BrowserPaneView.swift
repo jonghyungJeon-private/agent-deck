@@ -2451,7 +2451,8 @@ final class BrowserFeed {
         if stream.isBlocked { return }
         // 기기(폰·태블릿·창 크기)를 흉내 내는 탭: 페이지 크기는 abx 가 정했고 창 크기와 상관없다. 창을 바꾸면 Chrome 이
         // 다음 그리기까지 창 크기 그림을 보내므로 맞추지 않는다(데스크톱으로 돌아오면 refresh 가 다시 맞춘다)
-        if device(of: target) != nil { return }
+        // 다만 예전에 줄어든 창(Chrome 최소 500×143)은 페이지를 그리지 않으므로 그것만 보통 크기로 되돌린다(ScreencastStream.unshrink)
+        if device(of: target) != nil { Task { await stream.unshrink() }; return }
         let first = sizedFor[target] == nil
         guard control == .user || control == .idle || (first && control == .agent) else { return }
         let session = self.session
