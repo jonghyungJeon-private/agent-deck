@@ -18,9 +18,9 @@ public struct BrowserRelease: Equatable, Sendable {
     }
 
     public static let pinned = BrowserRelease(
-        version: "158.0.8127.107",
-        url: URL(string: "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/mac-arm64/chrome-mac-arm64.zip")!,
-        sha256: "e4d6b2ed13ff288fc7500bb6e7398a20c173e74457f8514c0fb930811952f300",
+        version: "159.0.8154.59",
+        url: URL(string: "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/mac-arm64/chrome-mac-arm64.zip")!,
+        sha256: "f5ee4cd641f1c3b0b15ec3f5126881fc08a9bf61a35c84b869379c842b6da0b4",
         executable: "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
 }
 
