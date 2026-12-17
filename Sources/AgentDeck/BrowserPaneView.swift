@@ -134,7 +134,11 @@ final class BrowserPaneView: NSView {
         titleLabel.font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.row), weight: .medium)
         titleLabel.textColor = TermAppearance.textPrimary
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        // 줄이 모자라면 주소(250) → 제목 → 기기 단추(750) → 상태 알약 → 제어 단추 순으로 줄어든다. 우선순위가 같으면 알약이 눌려
+        // 글자가 이동 단추·제목 위에 겹쳐 그려진다
+        titleLabel.setContentCompressionResistancePriority(.defaultLow + 1, for: .horizontal)
+        statePill.setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
+        controlButton.setContentCompressionResistancePriority(.defaultHigh + 2, for: .horizontal)
         address.onSubmit = { [weak self] text in self?.submitAddress(text) }
         address.onCancel = { [weak self] in self?.leaveAddress() }
         address.onEditing = { [weak self] editing in

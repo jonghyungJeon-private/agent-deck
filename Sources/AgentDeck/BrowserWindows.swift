@@ -212,9 +212,16 @@ final class BrowserChipView: NSView {
             .withSymbolConfiguration(.init(pointSize: side, weight: .semibold).applying(.init(paletteColors: [color.resolved(effectiveAppearance)]))) {
             globe.draw(in: NSRect(x: TermAppearance.scaled(8), y: (bounds.height - side) / 2, width: side, height: side))
         }
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: TermAppearance.textPrimary.resolved(effectiveAppearance)]
+        // 알약이 글자보다 좁게 눌려도 글자가 알약 밖(옆 단추 위)으로 나가지 않게 끝을 줄인다
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: TermAppearance.textPrimary.resolved(effectiveAppearance),
+                                                         .paragraphStyle: paragraph]
         let size = (text as NSString).size(withAttributes: attributes)
-        (text as NSString).draw(at: NSPoint(x: TermAppearance.scaled(26), y: (bounds.height - size.height) / 2), withAttributes: attributes)
+        let left = TermAppearance.scaled(26)
+        let room = bounds.width - left - TermAppearance.scaled(4)
+        guard room > 0 else { return }
+        (text as NSString).draw(in: NSRect(x: left, y: (bounds.height - size.height) / 2, width: room, height: ceil(size.height)), withAttributes: attributes)
     }
 
     override func mouseDown(with event: NSEvent) { onClick?() }

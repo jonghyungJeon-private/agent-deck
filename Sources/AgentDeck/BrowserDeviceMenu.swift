@@ -41,6 +41,10 @@ final class DeviceButton: NSButton {
             .foregroundColor: color,
         ])
         title.append(NSAttributedString(attachment: chevron))
+        // 자리가 모자라면 두 줄로 꺾이지 않고 이름 끝이 줄어든다
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        title.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: title.length))
         attributedTitle = title
         contentTintColor = color
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)?
