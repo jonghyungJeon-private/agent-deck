@@ -2,6 +2,10 @@ import Foundation
 
 /// 탭 하나를 넘긴 것(abx `<stateDir>/<세션>.handoff.<targetId>.json`).
 public struct AbxHandoff: Codable, Equatable, Sendable {
+    /// 예전 abx 에서 앱이 "제어 가져오기"로 브라우저 전체를 넘길 때 쓰는 말 — 에이전트가 넘긴 것과 구분한다.
+    /// 앱의 `BrowserIndicator.takeMessage` 와 같은 글이어야 한다
+    public static let takeMessage = "사용자가 브라우저를 직접 조작하는 중 — 끝나면 abx resume"
+
     /// 넘긴 쪽. agent = 에이전트가 사용자에게 넘김(조작 필요), user = 사용자가 가져감(조작 중)
     public enum By: String, Codable, Sendable { case agent, user }
     /// requested = 그 탭의 진행 중 동작이 멈추길 기다림, held = 사용자가 조작할 수 있음
@@ -73,13 +77,13 @@ public struct AbxTask: Equatable, Sendable {
         usedAt.map { Double(now) - $0 < Double(workingWindow) } ?? false
     }
 
-    /// main 먼저, 그다음 공간 번호 순
     /// 이 done 뒤로 다시 쓰지 않았는가. abx 는 작업이 다시 일하면 done 파일을 지우지만, 지우기 전에 읽었거나 지우지 못한
     /// 경우를 위해 탭의 `usedAt` 도 본다(done 을 적으면서 갱신한 것은 다시 쓴 것으로 치지 않게 여유를 둔다)
     static func covered(usedAt: Double?, by done: AbxDone) -> Bool {
         (usedAt ?? 0) <= Double(done.at) + 2_000
     }
 
+    /// main 먼저, 그다음 공간 번호 순
     static func precedes(_ a: String, _ b: String) -> Bool {
         func rank(_ key: String) -> Int { key == mainKey ? 0 : Int(key.dropFirst()) ?? Int.max }
         return rank(a) != rank(b) ? rank(a) < rank(b) : a < b
@@ -101,6 +105,11 @@ extension AbxStatus.Tab {
 
 extension AbxStatus {
     public func handoff(of targetId: String) -> AbxHandoff? { handoffs?.first { $0.targetId == targetId } }
+
+    /// 유효한 넘김: 켜진 브라우저에 없는 탭의 것은 닫힌 탭이 남긴 파일이라 뺀다(꺼졌으면 다시 열 탭의 것일 수 있어 그대로)
+    func liveHandoffs(hasTab: (String) -> Bool) -> [AbxHandoff] {
+        (handoffs ?? []).filter { !running || hasTab($0.targetId) }
+    }
 
     /// 그 탭의 제어: 그 탭을 넘겼거나 브라우저 전체를 넘겼으면 user·switching, 아니면 입력 잠금이 살아 있으면 agent, 아니면 idle
     public func control(of targetId: String) -> Control {

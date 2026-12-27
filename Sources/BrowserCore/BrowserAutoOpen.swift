@@ -124,8 +124,10 @@ public enum BrowserAutoPolicy {
         guard let status else { return .finished }
         switch status.control {
         case .agent: return status.running ? .working : .finished
-        // 잠금이 없어도 에이전트가 탭을 넘겨 놓았으면 작업은 이어지는 중
-        case .idle: return status.running && status.handoffs?.contains { $0.by == .agent } == true ? .other : .finished
+        // 잠금이 없어도 에이전트가 넘겨 놓았거나 사람이 쥔 탭이 있으면 작업은 이어지는 중
+        case .idle:
+            let live = status.liveHandoffs { id in status.tabs.contains { $0.targetId == id } }
+            return status.running && !live.isEmpty ? .other : .finished
         case .user, .switching: return .other
         }
     }
@@ -137,14 +139,15 @@ public enum BrowserAutoPolicy {
         return phases.contains(.other) ? .other : .finished
     }
 
-    /// 아직 끝나지 않은 작업이 있는가(모든 브라우저): 에이전트가 넘긴 탭, 일하는 중인 작업, done 을 남기지 않은 작업 공간
-    public static func stillActive(_ browsers: [BrowserOverview.Browser], now: Int64) -> Bool {
+    /// 아직 끝나지 않은 작업이 있는가(모든 브라우저): 넘긴 탭(에이전트가 넘겼거나 사람이 쥠), 일하는 중인 작업,
+    /// done 을 남기지 않은 작업 공간, 이번 실행(`since` 뒤)에 쓰고 done 을 남기지 않은 main(쉰 지 오래여도)
+    public static func stillActive(_ browsers: [BrowserOverview.Browser], since: Int64, now: Int64) -> Bool {
         browsers.contains { browser in
             guard browser.status.running else { return false }
-            if browser.status.handoffs?.contains(where: { $0.by == .agent }) == true { return true }
+            if !browser.liveHandoffs.isEmpty { return true }
             return browser.status.tasks(at: now).contains { task in
                 if let done = browser.dones[task.key], AbxTask.covered(usedAt: task.usedAt, by: done) { return false }
-                return task.working || task.key != AbxTask.mainKey
+                return task.working || task.key != AbxTask.mainKey || (task.usedAt ?? 0) >= Double(since)
             }
         }
     }
@@ -153,10 +156,13 @@ public enum BrowserAutoPolicy {
         /// false = 버렸다(지난 작업의 것이거나 이미 처리함) — 아무것도 바뀌지 않았다
         public var handled: Bool
         public var panel: Panel
-        /// 작은 창에서 먼저 보일 탭(targetId)
-        public var showTab: String?
+        /// 작은 창에서 먼저 보일 탭(어느 브라우저의 것인지까지)
+        public var show: BrowserOverview.TabRef?
         /// 🌐 알약에 "결과 있음"
         public var badge: Bool
+
+        /// 기본 브라우저만 보는 화면용: `show` 가 기본 브라우저의 탭이면 그 targetId
+        public var showTab: String? { show.flatMap { $0.browser == nil ? $0.targetId : nil } }
     }
 }
 
@@ -221,25 +227,29 @@ extension BrowserAutoState {
                 fresh.append((task, done))
             }
         }
-        let ignored = BrowserAutoPolicy.DoneDecision(handled: false, panel: .keep, showTab: nil, badge: false)
+        let ignored = BrowserAutoPolicy.DoneDecision(handled: false, panel: .keep, show: nil, badge: false)
         guard let latest = fresh.map(\.done).max(by: { $0.at < $1.at }) else { return ignored }
         var combined = latest
-        if let result = fresh.map(\.done).filter({ !$0.requested.isEmpty }).max(by: { $0.at < $1.at }) {
-            combined = result
+        var source: String?
+        if let result = fresh.filter({ !$0.done.requested.isEmpty }).max(by: { $0.done.at < $1.done.at }) {
+            combined = result.done
+            source = result.task.browser
         } else {
-            // 브라우저마다 가장 늦은 done 이 남은 작업이 없다고 해야 한다
-            let remaining = Set(fresh.map(\.task.browser)).contains { id in
-                (fresh.filter { $0.task.browser == id }.map(\.done).max { $0.at < $1.at }?.remainingAgentTabs ?? 0) > 0
+            // 새로 온 것만이 아니라 브라우저마다 가장 늦은 done 이 남은 작업이 없다고 해야 한다
+            let remaining = browsers.contains { browser in
+                (browser.dones.values.max { $0.at < $1.at }?.remainingAgentTabs ?? 0) > 0
             }
-            combined.remainingAgentTabs = remaining || BrowserAutoPolicy.stillActive(browsers, now: now) ? 1 : 0
+            combined.remainingAgentTabs = remaining || BrowserAutoPolicy.stillActive(browsers, since: runStartedAt, now: now) ? 1 : 0
         }
         combined.at = max(latest.at, (lastDoneAt ?? 0) + 1) // 작업마다 걸렀으므로 늦게 읽힌 것도 처리한다
-        return done(combined, now: now, context: context)
+        return done(combined, browser: source, now: now, context: context)
     }
 
-    /// done.json 을 받았다. 지난 작업의 것(`at` 이 작업 시작보다 오래됨)이거나 이미 처리한 것이면 `handled == false`.
-    public mutating func done(_ done: AbxDone, now: Int64, context: BrowserAutoPolicy.Context) -> BrowserAutoPolicy.DoneDecision {
-        let ignored = BrowserAutoPolicy.DoneDecision(handled: false, panel: .keep, showTab: nil, badge: false)
+    /// done.json 을 받았다(`browser`: 추가 브라우저의 것이면 그 id). 지난 작업의 것(`at` 이 작업 시작보다 오래됨)이거나
+    /// 이미 처리한 것이면 `handled == false`.
+    public mutating func done(_ done: AbxDone, browser: String? = nil, now: Int64,
+                              context: BrowserAutoPolicy.Context) -> BrowserAutoPolicy.DoneDecision {
+        let ignored = BrowserAutoPolicy.DoneDecision(handled: false, panel: .keep, show: nil, badge: false)
         guard done.at >= runStartedAt, done.at > (lastDoneAt ?? 0) else { return ignored }
         lastDoneAt = done.at
         dismissedThisRun = false // 신호가 왔다: 이번 작업의 닫음 기록은 거둔다
@@ -253,13 +263,14 @@ extension BrowserAutoState {
             // 결과를 남긴 창은 이제 사람이 볼 것이라 자동으로 닫지 않는다
             autoOpened = false
             if panel == .open { userInteracted = false }
-            return BrowserAutoPolicy.DoneDecision(handled: true, panel: panel, showTab: shows ? tab : nil, badge: true)
+            return BrowserAutoPolicy.DoneDecision(handled: true, panel: panel,
+                                                  show: shows ? BrowserOverview.TabRef(browser: browser, targetId: tab) : nil, badge: true)
         }
         // 보여 줄 것이 없다: 자동으로 열었고 사람이 건드리지 않았고 다른 일도 없으면 닫는다
         if done.remainingAgentTabs == 0, autoOpened, !userInteracted, context.panelOpen, context.floatPresentation {
             autoOpened = false
-            return BrowserAutoPolicy.DoneDecision(handled: true, panel: .close, showTab: nil, badge: false)
+            return BrowserAutoPolicy.DoneDecision(handled: true, panel: .close, show: nil, badge: false)
         }
-        return BrowserAutoPolicy.DoneDecision(handled: true, panel: .keep, showTab: nil, badge: false)
+        return BrowserAutoPolicy.DoneDecision(handled: true, panel: .keep, show: nil, badge: false)
     }
 }

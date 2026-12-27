@@ -13,10 +13,11 @@ final class BrowserOverviewTests: XCTestCase {
     }
 
     private func browser(_ tabs: [AbxStatus.Tab], id: String? = nil, control: AbxStatus.Control = .agent,
-                         handoffs: [AbxHandoff] = [], dones: [String: AbxDone] = [:], running: Bool = true) -> BrowserOverview.Browser {
+                         handoffs: [AbxHandoff] = [], dones: [String: AbxDone] = [:], running: Bool = true,
+                         pages: Set<String>? = nil) -> BrowserOverview.Browser {
         var status = AbxStatus(session: id ?? "ad", running: running, headless: true, cdpUrl: nil, control: control, handoff: nil, tabs: tabs)
         status.handoffs = handoffs
-        return BrowserOverview.Browser(id: id, name: id.map { "브라우저 \($0)" }, status: status, dones: dones)
+        return BrowserOverview.Browser(id: id, name: id.map { "브라우저 \($0)" }, status: status, dones: dones, pages: pages)
     }
 
     private func handoff(_ target: String, _ by: AbxHandoff.By = .agent) -> AbxHandoff { AbxHandoff(targetId: target, by: by) }
@@ -143,7 +144,8 @@ final class BrowserOverviewTests: XCTestCase {
         // 같은 작업의 현재 탭이 바뀌어도 그대로
         layout = overview.update([browser([tab(1, current: false), tab(1, "N")], handoffs: [handoff("T1", .user)])], now: now)
         XCTAssertEqual(layout.focus?.targetId, "T1")
-        // 사람이 누른 "모두 보기"는 따른다
+        // 사람이 방금 누른 "모두 보기"는 따르고, 그 뒤로도 격자
+        XCTAssertEqual(overview.update([browser([tab(1), tab(2)], handoffs: [handoff("T1", .user)])], choice: .all, now: now).mode, .grid)
         XCTAssertEqual(overview.update([browser([tab(1), tab(2)], handoffs: [handoff("T1", .user)])], choice: .all, now: now).mode, .grid)
         // 돌려주면 다시 저절로
         var other = BrowserOverview()
@@ -157,6 +159,75 @@ final class BrowserOverviewTests: XCTestCase {
                                showing: Tab(targetId: "U"))
         XCTAssertEqual(held.focus, .init(targetId: "U"))
         XCTAssertEqual(tasks(held), ["s1", "s2"])
+    }
+
+    /// "모두 보기"로 두었어도 보일 작업이 없어 한 화면이던 때 사람이 쥐면, 작업이 생겨도 그 화면을 지킨다
+    func testShowAllKeepsTheScreenTheUserControls() {
+        var overview = BrowserOverview()
+        let mine = AbxStatus.Tab(id: "u", targetId: "U", url: "https://u", title: "U", active: true, openedBy: "user")
+        XCTAssertEqual(overview.update([browser([mine])], choice: .all, now: now).choice, .all)
+        let held = browser([mine, tab(1), tab(2)], handoffs: [handoff("U", .user)])
+        var layout = overview.update([held], choice: .all, now: now, showing: Tab(targetId: "U"))
+        XCTAssertEqual(layout.mode, .single)
+        XCTAssertEqual(layout.focus, .init(targetId: "U"))
+        XCTAssertEqual(layout.allButton, .init(count: 2, state: .working))
+        layout = overview.update([held], choice: layout.choice, now: now, showing: Tab(targetId: "U"))
+        XCTAssertEqual(layout.mode, .single)
+        // 단추를 다시 누르면 격자, 그 뒤로도 격자(화면이 전에 보던 탭을 아직 알려도)
+        for _ in 0..<2 {
+            layout = overview.update([held], choice: .all, now: now, showing: Tab(targetId: "U"))
+            XCTAssertEqual(layout.mode, .grid)
+            XCTAssertEqual(layout.choice, .all)
+        }
+    }
+
+    func testTheUserControlledTabStaysWhileFollowingATaskUntilAnotherIsChosen() {
+        var overview = BrowserOverview()
+        let first = BrowserOverview.Choice.task(Ref(task: "s1"))
+        _ = overview.update([browser([tab(1), tab(2)])], choice: first, now: now)
+        // 고른 작업의 현재 탭이 N1 로 바뀌고 에이전트가 그 탭을 넘겨도 쥔 탭 T1 그대로
+        let moved = browser([tab(1, current: false), tab(1, "N"), tab(2)], handoffs: [handoff("T1", .user), handoff("N1")])
+        XCTAssertEqual(overview.update([moved], choice: first, now: now).focus?.targetId, "T1")
+        // 다른 작업을 고르면 따른다
+        XCTAssertEqual(overview.update([moved], choice: .task(Ref(task: "s2")), now: now).focus?.targetId, "T2")
+    }
+
+    func testHandoffOfAMissingTabIsIgnoredWhileRunning() {
+        var overview = BrowserOverview()
+        let gone = [handoff("GONE"), AbxHandoff(targetId: "GONE2", space: "s2")]
+        var layout = overview.update([browser([tab(1)], handoffs: gone)], now: now)
+        XCTAssertEqual(layout.cards.map(\.state), [.working])
+        // 브라우저가 연 탭을 알면 tabs.json 에 남은 탭이라도 닫힌 것이다
+        layout = overview.update([browser([tab(1), tab(2, usedAgo: 90_000)], handoffs: [handoff("T2")], pages: ["T1"])], now: now)
+        XCTAssertEqual(tasks(layout), ["s1"])
+        XCTAssertEqual(BrowserAutoPolicy.phase(of: browser([tab(1)], control: .idle, handoffs: gone).status), .finished)
+        XCTAssertFalse(BrowserAutoPolicy.stillActive([browser([], control: .idle, handoffs: gone)], since: now, now: now))
+        XCTAssertFalse(BrowserAutoPolicy.stillActive([browser([tab(0, usedAgo: 90_000)], control: .idle, handoffs: [handoff("T0")], pages: [])],
+                                                     since: now, now: now))
+    }
+
+    /// 연 탭 목록(`pages`)을 알면 tabs.json 보다 그것이 먼저다
+    func testOpenPagesDecideWhetherATabExists() {
+        var overview = BrowserOverview()
+        let two = [tab(1), tab(2)]
+        XCTAssertEqual(overview.update([browser(two, pages: ["T2"])], now: now).stream, [Tab(targetId: "T2")])
+        XCTAssertEqual(overview.update([browser(two, pages: ["T2"])], choice: .tab(Tab(targetId: "T1")), now: now).choice, .automatic)
+        let choice = BrowserOverview.Choice.tab(Tab(targetId: "NEW")) // tabs.json 에 아직 없는 새 탭
+        XCTAssertEqual(overview.update([browser(two, pages: ["T1", "T2", "NEW"])], choice: choice, now: now).focus, .init(targetId: "NEW"))
+    }
+
+    /// 저절로 보이던 한 화면의 탭이 닫혔으면 예전처럼 활성 탭(`focus` 없음)
+    func testAutomaticScreenLetsGoOfAClosedTab() {
+        var overview = BrowserOverview()
+        _ = overview.update([browser([tab(1)])], now: now)
+        let mine = AbxStatus.Tab(id: "u", targetId: "U", url: "https://u", title: "U", active: true, openedBy: "user")
+        let layout = overview.update([browser([mine], control: .idle, dones: ["s1": AbxDone(at: now, space: "s1")])], now: now)
+        XCTAssertEqual(layout.cards.map(\.state), [.finished])
+        XCTAssertNil(layout.focus)
+        XCTAssertNil(layout.watch(browser: nil))
+        XCTAssertEqual(layout.stream, [])
+        XCTAssertNil(layout.allButton)
+        XCTAssertNil(overview.update([browser([tab(1)], pages: ["U"])], now: now).focus)
     }
 
     func testFinishedAndResultCardsLast() {
@@ -214,7 +285,7 @@ final class BrowserOverviewTests: XCTestCase {
         var resting = browser([tab(1, usedAgo: 90_000)], control: .idle, handoffs: [handoff("T1")], running: false)
         resting.status.resting = .init(at: 0, tabs: 1)
         layout = overview.update([resting], now: now)
-        XCTAssertEqual(layout.cards.map(\.statusText), ["쉬는 중"])
+        XCTAssertEqual(layout.cards.map(\.statusText), ["내 조작 필요 · 쉬는 중"]) // 사용자가 할 일은 함께 알린다
     }
 
     func testWholeBrowserHandoffShowsOnTheActiveTask() {
@@ -225,6 +296,37 @@ final class BrowserOverviewTests: XCTestCase {
         XCTAssertEqual(layout.cards.map(\.name), ["메인"])
         XCTAssertEqual(layout.cards.map(\.state), [.needsUser])
         XCTAssertEqual(layout.focus?.targetId, "M")
+        // 예전 abx 에서 앱이 "제어 가져오기"로 넘긴 것은 사람이 조작 중
+        old.status.handoff = AbxHandoff.takeMessage
+        XCTAssertEqual(overview.update([old], now: now).cards.map(\.state), [.userControlling])
+    }
+
+    /// 전체 넘김은 활성 탭의 작업 한 칸에만, 그 탭으로. 활성 탭이 사람의 것이면 칸이 없다
+    func testWholeBrowserHandoffIsOnlyTheActiveTab() {
+        var overview = BrowserOverview()
+        var active = tab(2, "A", current: false)
+        active.active = true
+        let tabs = [tab(1), tab(2), active, tab(3)]
+        var whole = browser(tabs, control: .user)
+        whole.status.handoff = "로그인해 주세요"
+        var layout = overview.update([whole], now: now)
+        XCTAssertEqual(tasks(layout), ["s2"])
+        XCTAssertEqual(layout.cards[0].targetId, "A2") // 그 작업의 현재 탭(T2)이 아니라 활성 탭
+        XCTAssertEqual(layout.focus?.targetId, "A2")
+        whole.status.tabs = [tab(1), tab(2), AbxStatus.Tab(id: "u", targetId: "U", url: "https://u", title: "U", active: true, openedBy: "user")]
+        layout = overview.update([whole], now: now)
+        XCTAssertEqual(layout.cards, [])
+    }
+
+    /// done 을 적으면서 갱신한 usedAt 은 2초까지 다시 쓴 것으로 치지 않는다
+    func testDoneCoversUseWithinTwoSeconds() {
+        let dones = ["s1": AbxDone(at: now, space: "s1")]
+        for (after, state) in [(2_000, BrowserOverview.CardState.finished), (2_001, .working)] {
+            var overview = BrowserOverview()
+            let used = browser([tab(1, usedAgo: -Int64(after))], dones: dones)
+            XCTAssertEqual(overview.update([used], now: now + 3_000).cards.map(\.state), [state], "\(after)")
+            XCTAssertEqual(BrowserAutoPolicy.stillActive([used], since: 0, now: now + 3_000), state == .working, "\(after)")
+        }
     }
 
     // MARK: 자동 열기·닫기(여러 작업·브라우저)
@@ -258,12 +360,64 @@ final class BrowserOverviewTests: XCTestCase {
         XCTAssertEqual(decision.panel, .close)
     }
 
+    /// s1 이 결과 없이 끝났을 때 창을 어떻게 하나(자동으로 열린 창, 작업은 now - 10초에 시작)
+    private func panel(after s1: AbxDone, _ others: [BrowserOverview.Browser], main: [AbxStatus.Tab] = []) -> BrowserAutoPolicy.Panel {
+        var state = autoOpened()
+        let first = browser(main, control: .idle, dones: ["s1": s1])
+        return state.done(browsers: [first] + others, now: now + 100_000, context: context).panel
+    }
+
+    func testMainWithoutDoneKeepsTheWindowHoweverLongItRests() {
+        let s1 = AbxDone(at: now + 99_000, space: "s1")
+        XCTAssertEqual(panel(after: s1, []), .close)
+        // 이번 실행 중에 쓴 다른 브라우저의 main: 마지막 사용이 90초 전이고 잠금이 풀렸어도 남은 작업
+        XCTAssertEqual(panel(after: s1, [browser([tab(0, usedAgo: -10_000)], id: "b2", control: .idle)]), .keep)
+        XCTAssertEqual(panel(after: s1, [], main: [tab(0, usedAgo: -10_000)]), .keep)
+        // 작업 공간은 언제 썼든 done 이 없으면 남은 작업
+        XCTAssertEqual(panel(after: s1, [browser([tab(2, usedAgo: 60_000)], id: "b2", control: .idle)]), .keep)
+        // done 을 남겼으면 끝난 것, 이번 실행 전에 쓰다 만 것은 남은 작업이 아니다
+        XCTAssertEqual(panel(after: s1, [browser([tab(0, usedAgo: -10_000)], id: "b2", control: .idle, dones: ["main": AbxDone(at: now + 10_000)])]), .close)
+        XCTAssertEqual(panel(after: s1, [browser([tab(0, usedAgo: 60_000)], id: "b2", control: .idle)]), .close)
+    }
+
+    func testAHandedOverTabKeepsTheWindow() {
+        let s1 = AbxDone(at: now + 99_000, space: "s1")
+        for by in [AbxHandoff.By.agent, .user] {
+            let other = browser([tab(0, usedAgo: 60_000)], id: "b2", control: .idle, handoffs: [handoff("T0", by)])
+            XCTAssertEqual(panel(after: s1, [other]), .keep)
+        }
+    }
+
+    func testRemainingWorkOfAnyBrowsersLatestDoneKeepsTheWindow() {
+        XCTAssertEqual(panel(after: AbxDone(at: now + 99_000, space: "s1", remainingAgentTabs: 1), []), .keep)
+        // 다른 브라우저의 이미 처리한 done 도 본다
+        var state = autoOpened()
+        func other(_ dones: [String: AbxDone]) -> BrowserOverview.Browser { browser([], id: "b2", control: .idle, dones: dones) }
+        let left = ["s1": AbxDone(at: now, space: "s1", remainingAgentTabs: 1)]
+        XCTAssertTrue(state.done(browsers: [browser([], control: .idle), other(left)], now: now, context: context).handled)
+        let main = browser([], control: .idle, dones: ["main": AbxDone(at: now + 10)])
+        let decision = state.done(browsers: [main, other(left)], now: now + 10, context: context)
+        XCTAssertTrue(decision.handled)
+        XCTAssertEqual(decision.panel, .keep)
+        // 그 브라우저의 가장 늦은 done 이 남은 것이 없다고 하면 닫는다
+        let all = left.merging(["s2": AbxDone(at: now + 20, space: "s2")]) { $1 }
+        XCTAssertEqual(state.done(browsers: [main, other(all)], now: now + 20, context: context).panel, .close)
+    }
+
+    func testTheResultTabNamesItsBrowser() {
+        var state = autoOpened()
+        let other = browser([tab(1, "X")], id: "b2", control: .idle, dones: ["s1": AbxDone(at: now, space: "s1", requested: ["X1"])])
+        let decision = state.done(browsers: [browser([], control: .idle), other], now: now, context: context)
+        XCTAssertEqual(decision.show, Tab(browser: "b2", targetId: "X1"))
+        XCTAssertNil(decision.showTab) // 기본 브라우저만 보는 화면에는 없는 탭
+    }
+
     func testAResultInTheSameBatchKeepsTheWindow() {
         var state = autoOpened()
         let dones = ["s1": AbxDone(at: now, space: "s1", requested: ["T1"]), "s2": AbxDone(at: now + 1, space: "s2")]
         let decision = state.done(browsers: [browser([tab(1)], control: .idle, dones: dones)], now: now + 2, context: context)
         XCTAssertEqual(decision.panel, .keep)
-        XCTAssertEqual(decision.showTab, "T1")
+        XCTAssertEqual(decision.show, Tab(targetId: "T1"))
         XCTAssertTrue(decision.badge)
         XCTAssertFalse(state.autoOpened)
     }
@@ -273,7 +427,7 @@ final class BrowserOverviewTests: XCTestCase {
         let waiting = browser([tab(1)], control: .idle, handoffs: [handoff("T1")]).status
         let mine = browser([tab(1)], control: .idle, handoffs: [handoff("T1", .user)]).status
         XCTAssertEqual(BrowserAutoPolicy.phase(of: waiting), .other)
-        XCTAssertEqual(BrowserAutoPolicy.phase(of: mine), .finished)
+        XCTAssertEqual(BrowserAutoPolicy.phase(of: mine), .other) // 사람이 쥔 동안 작업은 이어지는 중
         XCTAssertEqual(BrowserAutoPolicy.phase(ofAll: [mine, working]), .working)
         XCTAssertEqual(BrowserAutoPolicy.phase(ofAll: [mine, waiting]), .other)
         XCTAssertEqual(BrowserAutoPolicy.phase(ofAll: []), .finished)

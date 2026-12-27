@@ -66,6 +66,8 @@ public struct BrowserOverview: Equatable, Sendable {
         func hasTab(_ targetId: String) -> Bool {
             pages?.contains(targetId) ?? status.tabs.contains { $0.targetId == targetId }
         }
+
+        var liveHandoffs: [AbxHandoff] { status.liveHandoffs(hasTab: hasTab) }
     }
 
     public enum CardState: Equatable, Sendable {
@@ -129,7 +131,8 @@ public struct BrowserOverview: Equatable, Sendable {
         public var statusText: String {
             switch notice {
             case nil: return state.label
-            case .resting?, .off?: return notice!.label
+            // 꺼져 있어도 사용자가 할 일이 남았으면 함께 알린다
+            case .resting?, .off?: return state == .needsUser ? "\(state.label) · \(notice!.label)" : notice!.label
             case let notice?: return "\(state.label) · \(notice.label)"
             }
         }
@@ -169,7 +172,8 @@ public struct BrowserOverview: Equatable, Sendable {
         public var columns: Int
         /// nil 이면 단추를 보이지 않는다
         public var allButton: AllButton?
-        /// 반영한 고름 — 고른 작업·탭이 사라졌으면 `.automatic`. 화면은 이 값을 다음에 다시 넣는다
+        /// 반영한 고름 — 고른 작업·탭이 사라졌거나, "모두 보기"인데 사람이 쥔 화면을 지키느라 한 화면이면 `.automatic`.
+        /// 화면은 이 값을 다음에 꼭 다시 넣는다(지난 값과 다른 고름은 사람이 방금 고른 것으로 본다)
         public var choice: Choice
 
         /// 그 브라우저에 쓸 `watch.json`. 한 화면인데 `focus` 가 없으면 nil(화면이 보는 탭으로 직접 만든다)
@@ -204,6 +208,7 @@ public struct BrowserOverview: Equatable, Sendable {
     /// 한 화면에서 보인 것(격자면 nil)
     private var shown: Focus?
     private var lastChoice: Choice = .automatic
+    private var lastMode: Mode = .single
 
     public init() {}
 
@@ -250,37 +255,43 @@ public struct BrowserOverview: Equatable, Sendable {
         default: break
         }
 
-        // 사람이 쥔 화면은 저절로 바꾸지 않는다(고름을 바꾼 것은 사람이 한 일이라 따른다)
+        // 사람이 쥔 화면은 저절로 바꾸지 않는다(고름을 바꾼 것은 사람이 한 일이라 따른다). 격자를 보던 중이면 쥔 화면이 없다
         var held: TabRef?
-        if choice == lastChoice, let tab = showing ?? shown.flatMap({ f in f.targetId.map { TabRef(browser: f.browser, targetId: $0) } }),
+        if choice == lastChoice, lastMode == .single, let tab = showing ?? shown.flatMap({ f in f.targetId.map { TabRef(browser: f.browser, targetId: $0) } }),
            let own = browser(tab.browser), own.hasTab(tab.targetId),
            [.user, .switching].contains(own.status.control(of: tab.targetId)) {
             held = tab
         }
+        // 다음에 "모두 보기"를 누르면 방금 고른 것으로 알 수 있게
+        if held != nil, effective == .all { effective = .automatic }
 
         var mode = Mode.single
         var target: Focus?
+        /// 저절로 따라간 작업(탭이 닫혀 `target` 을 비워도 남는다)
+        var followed: TaskRef?
         switch effective {
         case .tab(let ref):
             target = focus(tab: ref)
         case .task(let ref):
             target = held.map(focus(tab:)) ?? focus(task: ref)
-        case .all:
-            if cards.isEmpty { fallthrough }
+        case .all where !cards.isEmpty:
             mode = .grid
-        case .automatic:
+        case .all, .automatic:
             if let held {
                 target = focus(tab: held)
             } else if cards.count >= 2 {
                 mode = .grid
-            } else if let card = cards.first {
-                target = focus(task: card.id)
-            } else if let shown, let key = shown.task, tasks[TaskRef(browser: shown.browser, task: key)] != nil {
-                target = focus(task: TaskRef(browser: shown.browser, task: key))
+            } else {
+                followed = cards.first?.id ?? shown.flatMap { f in f.task.map { TaskRef(browser: f.browser, task: $0) } }
+                    .flatMap { tasks[$0] == nil ? nil : $0 }
+                target = followed.map(focus(task:))
+                // 따라가던 탭이 닫혔으면 예전처럼 활성 탭을 보인다
+                if target.flatMap({ f in f.targetId.flatMap { browser(f.browser)?.hasTab($0) } }) != true { target = nil }
             }
         }
         shown = target
         lastChoice = effective
+        lastMode = mode
 
         var stream: [TabRef] = []
         if mode == .grid {
@@ -303,7 +314,7 @@ public struct BrowserOverview: Equatable, Sendable {
 
         var button: AllButton?
         if mode == .single, let urgent = cards.map(\.state).min(by: { $0.urgency < $1.urgency }),
-           cards.count >= 2 || cards[0].id != target.flatMap({ f in f.task.map { TaskRef(browser: f.browser, task: $0) } }) {
+           cards.count >= 2 || cards[0].id != followed ?? target.flatMap({ f in f.task.map { TaskRef(browser: f.browser, task: $0) } }) {
             button = AllButton(count: cards.count, state: urgent)
         }
         return Layout(mode: mode, cards: cards, focus: target, stream: stream,
@@ -315,16 +326,16 @@ public struct BrowserOverview: Equatable, Sendable {
         let status = browser.status
         let byKey = Dictionary(uniqueKeysWithValues: tasks.map { ($0.key, $0) })
         var handoffs: [String: [AbxHandoff]] = [:]
-        for handoff in status.handoffs ?? [] {
+        for handoff in browser.liveHandoffs {
             let tab = status.tabs.first { $0.targetId == handoff.targetId }
             // 사람의 탭을 사람이 쥔 것은 작업이 아니다
             if let key = tab?.taskKey ?? handoff.space ?? (handoff.by == .agent ? AbxTask.mainKey : nil) {
                 handoffs[key, default: []].append(handoff)
             }
         }
-        // 브라우저 전체를 넘겼으면 활성 탭의 작업에 보인다
+        // 브라우저 전체를 넘겼으면 활성 탭의 작업에만 보인다(활성 탭이 사람의 것이면 칸이 없다)
         let whole = status.handoff != nil || status.control == .user || status.control == .switching
-        let wholeKey = whole ? status.activeTab?.taskKey ?? tasks.first?.key ?? AbxTask.mainKey : nil
+        let wholeKey = whole ? status.activeTab?.taskKey : nil
 
         for task in tasks {
             let ref = TaskRef(browser: browser.id, task: task.key)
@@ -350,7 +361,8 @@ public struct BrowserOverview: Equatable, Sendable {
                 target = handoff.targetId
                 switching = handoff.switching
             } else if key == wholeKey {
-                state = .needsUser
+                state = status.handoff == AbxHandoff.takeMessage ? .userControlling : .needsUser
+                target = status.activeTab?.targetId
                 switching = status.control == .switching
             } else if task?.working == true, !finished {
                 state = .working

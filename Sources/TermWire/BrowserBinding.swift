@@ -15,8 +15,9 @@ public enum BrowserBinding {
         name.range(of: "^ad-[0-9a-f]{12}-b[0-9]+$", options: .regularExpression) != nil
     }
 
-    /// 가장 긴 소켓 이름(추가 브라우저의 `<세션>-b<n>.lock.sock`)
-    static let longestSocketName = "ad-" + String(repeating: "0", count: 12) + "-b99.lock.sock"
+    /// 가장 긴 소켓 이름(`<세션>.lock.sock`). 추가 브라우저의 세션 이름(`x<n>-<10자>`)은 이보다 짧다 —
+    /// 이 길이가 바뀌면 이미 도는 브라우저의 소켓 폴더가 달라져 찾지 못하므로 바꾸지 않는다
+    static let longestSocketName = "ad-" + String(repeating: "0", count: 12) + ".lock.sock"
     /// 유닉스 소켓 경로 한도(sun_path 104바이트, 끝의 NUL 포함)
     static let socketPathLimit = 104
 

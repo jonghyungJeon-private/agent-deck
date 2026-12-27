@@ -22,8 +22,22 @@ final class BrowserBindingTests: XCTestCase {
         for name in ["ad-3f2a9c1b0000", "ad-template", "template", "ad-3f2a9c1b0000-b", "ad-3f2a9c1b0000-b2x", "ad-3f2a-b2"] {
             XCTAssertFalse(BrowserBinding.isExtraBrowserProfile(name), name)
         }
-        // 추가 브라우저의 잠금 소켓까지 한도 안
-        XCTAssertTrue(BrowserBinding.longestSocketName.hasSuffix("-b99.lock.sock"))
+        // 추가 브라우저의 잠금 소켓("x<n>-<10자>")은 기본 브라우저의 것보다 길지 않아 같은 폴더에서 한도 안
+        XCTAssertLessThanOrEqual("x99-0123456789.lock.sock".utf8.count, BrowserBinding.longestSocketName.utf8.count)
+    }
+
+    /// 이미 도는 브라우저를 찾으려면 폴더가 예전과 같아야 한다(실제 길이의 홈·TMPDIR)
+    func testSocketDirStaysWhereItWas() {
+        let temporary = "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/"
+        func dir(_ account: Int) -> (term: URL, socket: String) {
+            let term = URL(fileURLWithPath: "/Users/" + String(repeating: "x", count: account) + "/Library/Application Support/AgentDeck/term")
+            return (term, BrowserBinding.socketDir(termDir: term, temporary: temporary).path)
+        }
+        // "<폴더>/ad-<12자>.lock.sock" 이 103바이트까지면 term 아래 그대로 — 계정 이름 23자까지
+        for account in [8, 21, 23] { XCTAssertEqual(dir(account).socket, dir(account).term.path + "/abx", "\(account)") }
+        XCTAssertEqual((dir(23).socket + "/ad-3f2a9c1b0000.lock.sock").utf8.count, 103)
+        // 넘으면 임시 폴더(/tmp 가 아니라)
+        XCTAssertEqual(dir(24).socket, temporary + "agentdeck-abx-" + BrowserBinding.hash(dir(24).term.path))
     }
 
     func testLongTermPathFallsBackToAShortSocketDir() {
