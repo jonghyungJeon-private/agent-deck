@@ -27,9 +27,117 @@ final class AbxHookGuardTests: XCTestCase {
             "abx done --help", "abx device list --json", "abx handoff --all \"로그인\"",
             "abx open --space s2 https://example.com", "abx view --tab t3", "abx --space s2 do 'click @e1'",
             "abx done --space s2 --keep t4", "abx tab new --space s2 https://example.com", "abx view --space=s2",
-            "abx something-new", "abx view $SCOPE",
+            "abx something-new",
         ] {
             XCTAssertFalse(denied(command), command)
+        }
+    }
+
+    /// 변수·명령 치환 인자가 있어도 검사한다
+    func testExpandedArgumentsAreStillChecked() {
+        for command in [
+            "abx open $URL", "abx view $SCOPE", "for u in a b; do abx open $u; done", "abx screenshot $OUT/a.png",
+            "abx tab new $URL", "abx eval $(cat x.js)", "abx open \"$URL\"", "abx do \u{60}cat steps\u{60}",
+            "abx open ${URL:-https://x.dev}", "f(){ abx do \"$@\"; }; f \"click @e1\"",
+            "abx --space s2 view; abx open $URL", "echo \"${args[@]}\"; abx view",
+        ] {
+            XCTAssertTrue(denied(command), command)
+        }
+        for command in [
+            "abx $CMD", "abx \"$CMD\" x", "abx tab $X",
+            "SCOPE=\"--space s2\"; abx view $SCOPE", "S='--tab t3'\nabx open $S https://x.dev",
+            "abx open ${S:+--space $S} https://x.dev", "abx view $(echo --space s2)",
+        ] {
+            XCTAssertFalse(denied(command), command)
+        }
+    }
+
+    /// "$@"·"${이름[@]}" 는 따옴표 안이어도 여러 인자가 된다: 그 안에 대상이 있을 수 있으면 통과
+    func testQuotedArrayExpansions() {
+        for command in [
+            "args=(--space s2); abx view \"${args[@]}\"", "f(){ abx do \"$@\"; }; f --space s2 \"click @e1\"",
+            "args=(\n  --tab t3\n); abx view \"${args[@]:0}\"", "set -- --space s2; abx view \"${@}\"",
+            "f() { abx open \"${@:2}\"; }\nf x --space=s2 https://x.dev",
+        ] {
+            XCTAssertFalse(denied(command), command)
+        }
+        // "$*" 와 배열의 한 원소는 한 낱말이라 대상을 따로 담지 못한다
+        XCTAssertTrue(denied("args=(--space s2); abx open \"${args[0]}\""))
+        XCTAssertTrue(denied("args=(https://x.dev); abx open \"${args[@]}\""))
+        // 배열 안의 $( ) 는 실행된다
+        XCTAssertTrue(denied("out=($(abx read price))"))
+    }
+
+    func testAbxSpaceFromBuiltins() {
+        for command in [
+            "readonly ABX_SPACE=s2; abx view", "f(){ local ABX_SPACE=s2; abx view; }; f",
+            "read ABX_SPACE <<< s2; abx view", "abx space --new x | while read -r ABX_SPACE; do abx view; done",
+            "export ABX_SPACE; abx view", "source ./env.sh && abx view", ". ./env.sh; abx view",
+            "eval \"$(cat env)\"; abx view", "eval $SETUP; abx view", "eval 'export ABX_SPACE=s2'; abx view",
+        ] {
+            XCTAssertFalse(denied(command), command)
+        }
+        XCTAssertTrue(denied("readonly ABX_SPACE=; abx view"))
+        XCTAssertTrue(denied("read NAME; abx view"))
+        XCTAssertTrue(denied("source ./env.sh; unset ABX_SPACE; abx view"))
+        XCTAssertTrue(denied("abx view; source ./env.sh"))
+    }
+
+    /// sh·bash·zsh -c 와 eval 의 글자 그대로인 인자는 한 번 더 읽는다
+    func testReadsShellScriptArguments() {
+        for command in [
+            "bash -c 'abx view'", "sh -c \"abx view\"", "/bin/zsh -lc 'cd /tmp && abx view'", "bash -e -o pipefail -c 'abx view'",
+            "timeout 30 bash -c 'abx view'", "eval 'abx view'", "eval abx view", "bash -c 'bash -c \"abx view\"'",
+            "bash -c 'abx open $URL'", "bash -c 'export ABX_SPACE=s2'; abx view",
+        ] {
+            XCTAssertTrue(denied(command), command)
+        }
+        for command in [
+            "bash -c 'abx view --space s2'", "ABX_SPACE=s2 bash -c 'abx view'", "export ABX_SPACE=s2; sh -c 'abx view'",
+            "bash -c 'ABX_SPACE=s2 abx view'", "bash -c \"abx view $SCOPE\"", "bash script.sh -c 'abx view'",
+            "bash -c 'abx do \"$@\"' _ --space s2", "bash -n 'abx view'", "echo abx | xargs abx view",
+            "alias a='abx view'; a", "eval \"abx open $URL\"",
+        ] {
+            XCTAssertFalse(denied(command), command)
+        }
+        // 깊이 상한을 넘으면 통과
+        var nested = "abx view"
+        for _ in 0...AbxHookGuard.maxNesting { nested = "eval " + "'" + nested.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        XCTAssertFalse(denied(nested), nested)
+    }
+
+    /// [[ … ]] 안, 낱말에 붙은 "(", case 패턴은 명령이 아니다
+    func testTestsGlobsAndCasePatternsAreNotCommands() {
+        for command in [
+            "[[ $c == (abx view|x) ]] && echo", "[[ -n $x && abx view ]]", "if [[ $a =~ ^(abx view)$ ]]; then echo; fi",
+            "ls *(abx view)", "echo @(abx view|b)", "case $x in (abx view) echo;; esac", "case $x in a) ;; abx*) echo;; esac",
+            "case \"$x\" in\n  open|abx) echo ;;\n  *) ;;\nesac",
+        ] {
+            XCTAssertFalse(denied(command), command)
+        }
+        for command in [
+            "[[ -f x ]] && abx view", "x=$([[ -f x ]] && abx view)", "[[ $(abx read a) == ok ]]", "[[ -f x ]]; abx view",
+            "case $x in a) abx view;; esac", "case $x in a) ;; (b|c) abx view ;; esac", "case $x in\na)\nabx view\n;;\nesac",
+            "case $x in a) echo;; esac; abx view", "x=$(case $y in a) echo 1;; esac); abx view",
+            "f() { abx view; }", "f(){ abx view; }; f", "if(abx view); then :; fi", "!(abx view)",
+        ] {
+            XCTAssertTrue(denied(command), command)
+        }
+    }
+
+    /// 모든 Bash 호출 앞에서 돌므로 긴 입력도 빨리 끝난다(시험 빌드는 최적화가 없어 상한을 넉넉히)
+    func testLongInputIsFast() {
+        func fill(_ unit: String) -> String {
+            String(repeating: unit, count: (AbxHookGuard.maxLength - 20) / unit.utf8.count)
+        }
+        for command in [
+            "abx view " + fill("a"), "abx view " + fill("$x "), "abx view \"" + fill("${") + "\"", fill("{ ") + " abx view",
+            "abx " + fill("(a)"), fill("abx view --space s1;"), "bash -c \"" + fill("abx view --tab t;") + "\"",
+            fill("case a in ") + "abx view", fill("[[ ") + "abx view", fill("a=(--x) ") + "; abx view $y",
+        ] {
+            let start = Date()
+            _ = denied(command)
+            XCTAssertLessThan(Date().timeIntervalSince(start), 0.5, String(command.prefix(40)))
         }
     }
 
@@ -102,8 +210,8 @@ final class AbxHookGuardTests: XCTestCase {
     func testHookOutput() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ag-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
-        func respond(_ data: Data) throws -> Data? {
-            try HookHandler.respond(input: data, environment: [:],
+        func respond(_ data: Data, environment: [String: String] = ["AGENTDECK_PANE": "p1"]) throws -> Data? {
+            try HookHandler.respond(input: data, environment: environment,
                                     context: { XCTFail("PreToolUse 는 프로세스를 조사하지 않는다"); return .current() },
                                     store: { XCTFail("PreToolUse 는 기록을 열지 않는다"); return SessionStore(dir: dir) })
         }
@@ -114,6 +222,11 @@ final class AbxHookGuardTests: XCTestCase {
         XCTAssertEqual(specific["permissionDecision"] as? String, "deny")
         let reason = try XCTUnwrap(specific["permissionDecisionReason"] as? String)
         XCTAssertTrue(reason.contains("abx space --new") && reason.contains("--space sN"), reason)
+
+        // AgentDeck 화면 밖의 claude 는 통과, 예전 이름의 화면 값은 안쪽이다
+        XCTAssertNil(try respond(input(["agent_id": "a1"]), environment: [:]))
+        XCTAssertNil(try respond(input(["agent_id": "a1"]), environment: ["AGENTDECK_PANE": ""]))
+        XCTAssertNotNil(try respond(input(["agent_id": "a1"]), environment: ["CLAUDE_SESSIONS_PANE": "p1"]))
 
         XCTAssertNil(try respond(input([:])), "메인")
         XCTAssertNil(try respond(input(["agent_id": "a1", "tool_input": ["command": "ls"]])))
@@ -151,6 +264,42 @@ final class AbxHookGuardTests: XCTestCase {
         XCTAssertEqual(try groups()[0] as NSDictionary, user as NSDictionary)
         XCTAssertEqual(try groups()[1]["matcher"] as? String, "Bash")
         XCTAssertEqual((try groups()[1]["hooks"] as? [[String: Any]])?.first?["command"] as? String, installer.command)
+
+        // PreToolUse 만 짧게 끊고 실패해도 명령은 간다
+        let item = try XCTUnwrap((try groups()[1]["hooks"] as? [[String: Any]])?.first)
+        XCTAssertEqual(item["timeout"] as? Int, 3)
+        XCTAssertEqual(item["onFailure"] as? String, "continue")
+        let written = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as! [String: Any]
+        for (event, value) in written["hooks"] as! [String: [[String: Any]]] where event != "PreToolUse" {
+            let other = try XCTUnwrap((value.last?["hooks"] as? [[String: Any]])?.first)
+            XCTAssertEqual(other["timeout"] as? Int, 10, event)
+            XCTAssertNil(other["onFailure"], event)
+        }
+
+        // 명령이 같아도 matcher·onFailure·timeout 이 다르면 갱신 대상이고, 다시 넣으면 맞춰진다
+        func tamper(_ change: (inout [String: Any], inout [String: Any]) -> Void) throws {
+            try installer.install()
+            var object = try JSONSerialization.jsonObject(with: Data(contentsOf: settings)) as! [String: Any]
+            var hooks = object["hooks"] as! [String: Any]
+            var list = hooks["PreToolUse"] as! [[String: Any]]
+            var group = list[1]
+            var entry = (group["hooks"] as! [[String: Any]])[0]
+            change(&group, &entry)
+            group["hooks"] = [entry]
+            list[1] = group
+            hooks["PreToolUse"] = list
+            object["hooks"] = hooks
+            try JSONSerialization.data(withJSONObject: object).write(to: settings)
+            XCTAssertEqual(try installer.status(), .outdated)
+            try installer.install()
+            XCTAssertEqual(try installer.status(), .installed)
+            XCTAssertEqual(try groups().first as NSDictionary?, user as NSDictionary)
+        }
+        try tamper { group, _ in group["matcher"] = nil }
+        try tamper { group, _ in group["matcher"] = "*" }
+        try tamper { _, entry in entry["onFailure"] = nil }
+        try tamper { _, entry in entry["onFailure"] = "block" }
+        try tamper { _, entry in entry["timeout"] = 10 }
 
         try installer.uninstall()
         XCTAssertEqual(try groups() as NSArray, [user] as NSArray)

@@ -52,6 +52,17 @@ public struct HookInstaller {
     /// 어느 터미널의 claude·codex 에도 hook 오류가 나지 않는다. 있으면 exec 로 바꿔 끼워 stdin·종료 코드를 그대로 넘긴다.
     public var command: String { Self.guardedCommand(executablePath, subcommand) }
 
+    /// 이벤트에 넣는 hook 항목. PreToolUse 는 모든 Bash 호출이 기다리므로 짧게 끊고, 시간 초과·실패해도 명령은 간다
+    /// (onFailure 를 안 적으면 Code Mode 에서는 시간 초과가 거절이 된다. Claude Code 2.1.295 부터 읽고 그 아래는 무시한다).
+    func entry(for event: String) -> [String: Any] {
+        var entry: [String: Any] = ["type": "command", "command": command, "timeout": 10]
+        if event == "PreToolUse" {
+            entry["timeout"] = 3
+            entry["onFailure"] = "continue"
+        }
+        return entry
+    }
+
     public static func guardedCommand(_ path: String, _ subcommand: String) -> String {
         let quoted = shellQuoted(path)
         return "[ -x \(quoted) ] || exit 0; exec \(quoted) \(subcommand)"
@@ -116,9 +127,18 @@ public struct HookInstaller {
         let hooks = settings["hooks"] as? [String: Any] ?? [:]
         var found = 0, current = 0
         for event in eventNames {
-            for command in commands(in: hooks[event]) where isOurs(command) {
-                found += 1
-                if command == self.command { current += 1 }
+            let expected = entry(for: event)
+            for case let group as [String: Any] in hooks[event] as? [Any] ?? [] {
+                for case let item as [String: Any] in group["hooks"] as? [Any] ?? [] {
+                    guard let command = item["command"] as? String, isOurs(command) else { continue }
+                    found += 1
+                    // 명령이 같아도 matcher·시간 제한·실패 때 동작이 다르면 갱신 대상
+                    if command == self.command, group["matcher"] as? String == matchers[event],
+                       item["timeout"] as? Int == expected["timeout"] as? Int,
+                       item["onFailure"] as? String == expected["onFailure"] as? String {
+                        current += 1
+                    }
+                }
             }
         }
         if found == 0 { return .notInstalled }
@@ -133,7 +153,7 @@ public struct HookInstaller {
         var hooks = removingOurs(from: settings["hooks"] as? [String: Any] ?? [:])
         for event in eventNames {
             var groups = hooks[event] as? [Any] ?? []
-            var group: [String: Any] = ["hooks": [["type": "command", "command": command, "timeout": 10]]]
+            var group: [String: Any] = ["hooks": [entry(for: event)]]
             if let matcher = matchers[event] { group["matcher"] = matcher }
             groups.append(group)
             hooks[event] = groups

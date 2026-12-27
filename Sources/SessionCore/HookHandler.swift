@@ -3,7 +3,7 @@ import TermWire
 
 /// Claude Code hook 으로 실행되는 부분(`AgentDeckDaemon hook`). 어떤 경우에도 Claude 쪽에 오류를 내지 않고,
 /// PreToolUse 거절 말고는 아무것도 출력하지 않는다(UserPromptSubmit 의 출력은 claude 문맥에 붙으므로).
-/// - PreToolUse(Bash): 서브에이전트가 작업 공간 없이 abx 를 쓰면 거절(`AbxHookGuard`)
+/// - PreToolUse(Bash): AgentDeck 화면 안에서 서브에이전트가 작업 공간 없이 abx 를 쓰면 거절(`AbxHookGuard`)
 /// - SessionStart / SessionEnd: 세션 기록(되살리기·짝짓기)
 /// - UserPromptSubmit / Stop / StopFailure / Notification / PermissionRequest: 작업 상태(목록 표시·알림)
 public enum HookHandler {
@@ -33,9 +33,10 @@ public enum HookHandler {
     }
 
     /// PreToolUse 에서 거절할 때 낼 출력, 통과면 nil. 모든 Bash 호출마다 도는 빠른 길이라
-    /// 세션 기록·잠금·프로세스 조사를 하지 않는다.
+    /// 세션 기록·잠금·프로세스 조사를 하지 않는다. AgentDeck 화면 밖(다른 터미널 앱)의 claude 는 거절하지 않는다.
     static func preToolUseOutput(_ event: ToolEvent, environment: [String: String]) -> Data? {
-        guard let command = event.tool_input?.command,
+        guard !(AgentDeckEnv.value("PANE", in: environment) ?? "").isEmpty,
+              let command = event.tool_input?.command,
               let reason = AbxHookGuard.denyReason(command: command, agentId: event.agent_id, environment: environment)
         else { return nil }
         let output: [String: Any] = ["hookSpecificOutput": [
