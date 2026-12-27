@@ -16,6 +16,16 @@ final class BrowserBindingTests: XCTestCase {
         XCTAssertLessThan((env["ABX_SOCKET_DIR"]! + "/ad-3f2a9c1b0000.lock.sock").utf8.count, 104)
     }
 
+    func testExtraBrowserNames() {
+        XCTAssertTrue(BrowserBinding.isExtraBrowserProfile("ad-3f2a9c1b0000-b2"))
+        XCTAssertTrue(BrowserBinding.isExtraBrowserProfile("ad-3f2a9c1b0000-b99"))
+        for name in ["ad-3f2a9c1b0000", "ad-template", "template", "ad-3f2a9c1b0000-b", "ad-3f2a9c1b0000-b2x", "ad-3f2a-b2"] {
+            XCTAssertFalse(BrowserBinding.isExtraBrowserProfile(name), name)
+        }
+        // 추가 브라우저의 잠금 소켓까지 한도 안
+        XCTAssertTrue(BrowserBinding.longestSocketName.hasSuffix("-b99.lock.sock"))
+    }
+
     func testLongTermPathFallsBackToAShortSocketDir() {
         let long = URL(fileURLWithPath: "/Users/" + String(repeating: "x", count: 60) + "/Library/Application Support/AgentDeck/term")
         let dir = BrowserBinding.socketDir(termDir: long, temporary: "/var/folders/ab/cd/T/")

@@ -10,8 +10,13 @@ public enum BrowserBinding {
         "ad-" + String(pane.lowercased().filter(\.isHexDigit).prefix(12))
     }
 
-    /// 가장 긴 소켓 이름(`<세션>.lock.sock`)
-    static let longestSocketName = "ad-" + String(repeating: "0", count: 12) + ".lock.sock"
+    /// 추가 브라우저(로그인 분리)의 프로필 이름인가: "ad-<12자>-b<n>". 화면의 브라우저가 아니므로 크롬 가져오기에서 뺀다
+    public static func isExtraBrowserProfile(_ name: String) -> Bool {
+        name.range(of: "^ad-[0-9a-f]{12}-b[0-9]+$", options: .regularExpression) != nil
+    }
+
+    /// 가장 긴 소켓 이름(추가 브라우저의 `<세션>-b<n>.lock.sock`)
+    static let longestSocketName = "ad-" + String(repeating: "0", count: 12) + "-b99.lock.sock"
     /// 유닉스 소켓 경로 한도(sun_path 104바이트, 끝의 NUL 포함)
     static let socketPathLimit = 104
 

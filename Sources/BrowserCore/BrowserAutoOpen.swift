@@ -1,6 +1,6 @@
 import Foundation
 
-/// `abx done` 이 남기는 `<stateDir>/<세션>.done.json` — 에이전트가 이번 작업을 끝냈다는 신호.
+/// `abx done` 이 남기는 `<stateDir>/<세션>.done.<작업 key>.json`(예전 abx 는 `<세션>.done.json`) — 에이전트가 이번 작업을 끝냈다는 신호.
 /// ```
 /// {"at":1793761185123,"space":"s1","kept":[…],"keptTabs":[…],"requested":["<targetId>"],"requestedTabs":["t3"],"remainingAgentTabs":1}
 /// ```
@@ -37,10 +37,24 @@ public struct AbxDone: Equatable, Sendable {
 }
 
 extension AbxStateReader {
-    /// `<stateDir>/<세션>.done.json`(없거나 읽을 수 없으면 nil)
+    /// 작업 key → 그 작업의 done 파일. 예전 abx 의 `<세션>.done.json` 은 그 안의 공간(없으면 main) 것으로 친다
+    public func dones(_ session: AbxSession) -> [String: AbxDone] {
+        var out: [String: AbxDone] = [:]
+        for (key, url) in Self.files(in: session.stateDir, prefix: "\(session.name).done.", suffix: ".json")
+        where key.range(of: "^(main|s[0-9]+)$", options: .regularExpression) != nil {
+            out[key] = (try? Data(contentsOf: url)).flatMap(AbxDone.decode)
+        }
+        let old = URL(fileURLWithPath: session.stateDir).appendingPathComponent("\(session.name).done.json")
+        if let done = (try? Data(contentsOf: old)).flatMap(AbxDone.decode) {
+            let key = done.space ?? AbxTask.mainKey
+            if done.at > (out[key]?.at ?? 0) { out[key] = done }
+        }
+        return out
+    }
+
+    /// 가장 늦게 끝난 작업의 것(하나도 없거나 읽을 수 없으면 nil)
     public func done(_ session: AbxSession) -> AbxDone? {
-        (try? Data(contentsOf: URL(fileURLWithPath: session.stateDir).appendingPathComponent("\(session.name).done.json")))
-            .flatMap(AbxDone.decode)
+        dones(session).values.max { $0.at < $1.at }
     }
 }
 
@@ -62,6 +76,8 @@ public struct BrowserAutoState: Equatable, Sendable {
     public var lastDoneAt: Int64?
     /// "결과 있음" 알약을 보일 시각(ms)까지. nil = 없음
     public var badgeUntil: Int64?
+    /// 여러 작업의 done 을 받을 때 작업마다 이미 처리한 `at`
+    public var seenDones: [BrowserOverview.TaskRef: Int64] = [:]
 
     public init(launchedAt: Int64) { runStartedAt = launchedAt }
 
@@ -108,8 +124,28 @@ public enum BrowserAutoPolicy {
         guard let status else { return .finished }
         switch status.control {
         case .agent: return status.running ? .working : .finished
-        case .idle: return .finished
+        // 잠금이 없어도 에이전트가 탭을 넘겨 놓았으면 작업은 이어지는 중
+        case .idle: return status.running && status.handoffs?.contains { $0.by == .agent } == true ? .other : .finished
         case .user, .switching: return .other
+        }
+    }
+
+    /// 모든 브라우저를 합친 단계: 하나라도 일하면 working, 아니면 하나라도 사람 차례면 other
+    public static func phase(ofAll statuses: [AbxStatus]) -> RunPhase {
+        let phases = statuses.map { phase(of: $0) }
+        if phases.contains(.working) { return .working }
+        return phases.contains(.other) ? .other : .finished
+    }
+
+    /// 아직 끝나지 않은 작업이 있는가(모든 브라우저): 에이전트가 넘긴 탭, 일하는 중인 작업, done 을 남기지 않은 작업 공간
+    public static func stillActive(_ browsers: [BrowserOverview.Browser], now: Int64) -> Bool {
+        browsers.contains { browser in
+            guard browser.status.running else { return false }
+            if browser.status.handoffs?.contains(where: { $0.by == .agent }) == true { return true }
+            return browser.status.tasks(at: now).contains { task in
+                if let done = browser.dones[task.key], AbxTask.covered(usedAt: task.usedAt, by: done) { return false }
+                return task.working || task.key != AbxTask.mainKey
+            }
         }
     }
 
@@ -171,6 +207,35 @@ extension BrowserAutoState {
 
     /// 이 세션이 화면에 나타났고 작은 창이 열려 있다(보는 중): 결과 알림을 거둔다
     public mutating func looked() { badgeUntil = nil }
+
+    /// 모든 브라우저의 done 파일을 함께 받는다(여러 작업). 새로 끝난 작업이 없으면 `handled == false`.
+    /// 결과를 남긴 작업이 있으면 가장 늦은 것을 보인다. 결과가 없으면, 모든 작업이 끝났을 때만 예전 규칙으로 닫는다.
+    public mutating func done(browsers: [BrowserOverview.Browser], now: Int64,
+                              context: BrowserAutoPolicy.Context) -> BrowserAutoPolicy.DoneDecision {
+        var fresh: [(task: BrowserOverview.TaskRef, done: AbxDone)] = []
+        for browser in browsers {
+            for (key, done) in browser.dones {
+                let task = BrowserOverview.TaskRef(browser: browser.id, task: key)
+                guard done.at >= runStartedAt, done.at > (seenDones[task] ?? 0) else { continue }
+                seenDones[task] = done.at
+                fresh.append((task, done))
+            }
+        }
+        let ignored = BrowserAutoPolicy.DoneDecision(handled: false, panel: .keep, showTab: nil, badge: false)
+        guard let latest = fresh.map(\.done).max(by: { $0.at < $1.at }) else { return ignored }
+        var combined = latest
+        if let result = fresh.map(\.done).filter({ !$0.requested.isEmpty }).max(by: { $0.at < $1.at }) {
+            combined = result
+        } else {
+            // 브라우저마다 가장 늦은 done 이 남은 작업이 없다고 해야 한다
+            let remaining = Set(fresh.map(\.task.browser)).contains { id in
+                (fresh.filter { $0.task.browser == id }.map(\.done).max { $0.at < $1.at }?.remainingAgentTabs ?? 0) > 0
+            }
+            combined.remainingAgentTabs = remaining || BrowserAutoPolicy.stillActive(browsers, now: now) ? 1 : 0
+        }
+        combined.at = max(latest.at, (lastDoneAt ?? 0) + 1) // 작업마다 걸렀으므로 늦게 읽힌 것도 처리한다
+        return done(combined, now: now, context: context)
+    }
 
     /// done.json 을 받았다. 지난 작업의 것(`at` 이 작업 시작보다 오래됨)이거나 이미 처리한 것이면 `handled == false`.
     public mutating func done(_ done: AbxDone, now: Int64, context: BrowserAutoPolicy.Context) -> BrowserAutoPolicy.DoneDecision {

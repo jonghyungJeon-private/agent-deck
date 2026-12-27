@@ -1,6 +1,6 @@
 import Foundation
 
-/// AI 커서: abx 가 클릭·입력 같은 단계를 하기 직전에 그 요소 자리와 할 일을 `<세션>.cursor.json` 에 적는다
+/// AI 커서: abx 가 클릭·입력 같은 단계를 하기 직전에 그 요소 자리와 할 일을 `<세션>.cursor.<targetId>.json`(예전 abx 는 `<세션>.cursor.json`)에 적는다
 /// (앱이 그 탭을 보여 줄 때만 — `watch.json`). 칸은 그 자리로 커서를 옮기고 할 일을 이름표로 붙인다.
 /// 입력한 값은 적지 않는다(비밀번호일 수 있다) — 단계 종류와 요소 이름만.
 public struct AgentCursor: Decodable, Equatable, Sendable {
@@ -39,6 +39,15 @@ public struct AgentCursor: Decodable, Equatable, Sendable {
     public static func read(_ url: URL) -> AgentCursor? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(AgentCursor.self, from: data)
+    }
+
+    /// 그 탭의 커서: 탭마다의 파일, 없으면 예전 abx 의 파일이 그 탭의 것일 때
+    public static func read(_ session: AbxSession, targetId: String) -> AgentCursor? {
+        guard !targetId.isEmpty, !targetId.contains("/") else { return nil }
+        let dir = URL(fileURLWithPath: session.stateDir)
+        let cursor = read(dir.appendingPathComponent("\(session.name).cursor.\(targetId).json"))
+            ?? read(dir.appendingPathComponent("\(session.name).cursor.json"))
+        return cursor?.targetId == targetId ? cursor : nil
     }
 
     /// 누르는 동작(도착하면 퍼지는 원)
