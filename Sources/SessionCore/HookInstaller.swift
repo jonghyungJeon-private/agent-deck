@@ -3,22 +3,27 @@ import Foundation
 /// ~/.claude/settings.json(Codex 는 ~/.codex/hooks.json)에 이 앱의 hook 을 넣고 뺀다.
 /// 사용자의 다른 설정·hook 은 그대로 두고, 바꾸기 전에 백업(<파일>.agentdeck-backup-<시각>)을 남긴다.
 public struct HookInstaller {
-    /// 세션 기록(SessionStart/End)과 작업 상태(나머지) hook
+    /// 세션 기록(SessionStart/End), 서브에이전트의 abx 검사(PreToolUse), 작업 상태(나머지) hook
     public static let events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "StopFailure", "Notification",
-                                "PermissionRequest"]
+                                "PermissionRequest", "PreToolUse"]
+    /// 도구 이름으로 거르는 이벤트(Claude Code). PreToolUse 는 셸 명령만 본다.
+    public static let claudeMatchers = ["PreToolUse": "Bash"]
     /// 이 앱 hook 으로 알아보는 실행 파일 이름. 첫 것이 지금 이름이고, 나머지는 예전 이름
     /// (ClaudeTermDaemon = 0.3 까지의 AgentDeck/ClaudeTerm, ClaudeSessions = 그 전 앱) — 찾으면 "갱신하기" 대상, 연결 해제 때 함께 뺀다.
     public static let knownMarkers = ["AgentDeckDaemon", "ClaudeTermDaemon", "ClaudeSessions"]
 
     public let eventNames: [String]
     public let subcommand: String
+    public let matchers: [String: String]
     public let settingsURL: URL
     public let executablePath: String
     /// 이 앱이 넣은 hook 인지 알아보는 표식(실행 파일 이름들). 경로가 바뀌어도(앱 이동) 찾을 수 있게 끝부분만 본다.
     public let markers: [String]
 
     public init(settingsURL: URL = Paths.claudeSettings, executablePath: String, markers: [String] = HookInstaller.knownMarkers,
-                events: [String] = HookInstaller.events, subcommand: String = "hook") {
+                events: [String] = HookInstaller.events, subcommand: String = "hook",
+                matchers: [String: String] = HookInstaller.claudeMatchers) {
+        self.matchers = matchers
         self.eventNames = events
         self.subcommand = subcommand
         self.settingsURL = settingsURL
@@ -46,6 +51,17 @@ public struct HookInstaller {
     /// hook 은 셸(sh -c)로 실행된다. 앱을 지우거나 옮겨 실행 파일이 없으면 아무것도 하지 않고 성공(0)으로 끝나,
     /// 어느 터미널의 claude·codex 에도 hook 오류가 나지 않는다. 있으면 exec 로 바꿔 끼워 stdin·종료 코드를 그대로 넘긴다.
     public var command: String { Self.guardedCommand(executablePath, subcommand) }
+
+    /// 이벤트에 넣는 hook 항목. PreToolUse 는 모든 Bash 호출이 기다리므로 짧게 끊고, 시간 초과·실패해도 명령은 간다
+    /// (onFailure 를 안 적으면 Code Mode 에서는 시간 초과가 거절이 된다. Claude Code 2.1.295 부터 읽고 그 아래는 무시한다).
+    func entry(for event: String) -> [String: Any] {
+        var entry: [String: Any] = ["type": "command", "command": command, "timeout": 10]
+        if event == "PreToolUse" {
+            entry["timeout"] = 3
+            entry["onFailure"] = "continue"
+        }
+        return entry
+    }
 
     public static func guardedCommand(_ path: String, _ subcommand: String) -> String {
         let quoted = shellQuoted(path)
@@ -111,9 +127,18 @@ public struct HookInstaller {
         let hooks = settings["hooks"] as? [String: Any] ?? [:]
         var found = 0, current = 0
         for event in eventNames {
-            for command in commands(in: hooks[event]) where isOurs(command) {
-                found += 1
-                if command == self.command { current += 1 }
+            let expected = entry(for: event)
+            for case let group as [String: Any] in hooks[event] as? [Any] ?? [] {
+                for case let item as [String: Any] in group["hooks"] as? [Any] ?? [] {
+                    guard let command = item["command"] as? String, isOurs(command) else { continue }
+                    found += 1
+                    // 명령이 같아도 matcher·시간 제한·실패 때 동작이 다르면 갱신 대상
+                    if command == self.command, group["matcher"] as? String == matchers[event],
+                       item["timeout"] as? Int == expected["timeout"] as? Int,
+                       item["onFailure"] as? String == expected["onFailure"] as? String {
+                        current += 1
+                    }
+                }
             }
         }
         if found == 0 { return .notInstalled }
@@ -128,7 +153,9 @@ public struct HookInstaller {
         var hooks = removingOurs(from: settings["hooks"] as? [String: Any] ?? [:])
         for event in eventNames {
             var groups = hooks[event] as? [Any] ?? []
-            groups.append(["hooks": [["type": "command", "command": command, "timeout": 10]]])
+            var group: [String: Any] = ["hooks": [entry(for: event)]]
+            if let matcher = matchers[event] { group["matcher"] = matcher }
+            groups.append(group)
             hooks[event] = groups
         }
         settings["hooks"] = hooks
@@ -241,7 +268,8 @@ public extension HookInstaller {
     }
 
     static func codex(daemonPath: String, hooksURL: URL = CodexSessions.defaultHome.appendingPathComponent("hooks.json")) -> HookInstaller {
-        HookInstaller(settingsURL: hooksURL, executablePath: daemonPath, events: CodexHook.events, subcommand: "codex-hook")
+        HookInstaller(settingsURL: hooksURL, executablePath: daemonPath, events: CodexHook.events, subcommand: "codex-hook",
+                      matchers: [:])
     }
 }
 

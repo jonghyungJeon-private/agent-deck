@@ -110,15 +110,19 @@ zip 을 직접 받았다면 설치 스크립트로 연다: `bash install.sh Agen
 
 ## 처음 실행
 
-1. 사이드바 맨 위(머리 줄 바로 아래, 목록 위에 고정) 알림의 **연결하기** 를 누른다. Claude Code 설정 `~/.claude/settings.json` 에 hook 7개
-   (`SessionStart`·`SessionEnd`·`UserPromptSubmit`·`Stop`·`StopFailure`·`Notification`·`PermissionRequest`)를 더한다. 각 항목은 이런 모양이다:
+1. 사이드바 맨 위(머리 줄 바로 아래, 목록 위에 고정) 알림의 **연결하기** 를 누른다. Claude Code 설정 `~/.claude/settings.json` 에 hook 8개
+   (`SessionStart`·`SessionEnd`·`UserPromptSubmit`·`Stop`·`StopFailure`·`Notification`·`PermissionRequest`·`PreToolUse`)를 더한다. 앞의 7개는 이런 모양이다:
 
    ```json
    { "type": "command", "timeout": 10,
      "command": "[ -x \"/Applications/AgentDeck.app/Contents/MacOS/AgentDeckDaemon\" ] || exit 0; exec \"/Applications/AgentDeck.app/Contents/MacOS/AgentDeckDaemon\" hook" }
    ```
 
-   - 세션 기록·상태만 앱 데이터 폴더에 적고, 아무것도 출력하지 않으며 claude 의 동작을 바꾸지 않는다(늘 성공으로 끝남).
+   - 이 7개는 세션 기록·상태만 앱 데이터 폴더에 적고, 아무것도 출력하지 않으며 claude 의 동작을 바꾸지 않는다(늘 성공으로 끝남).
+   - `PreToolUse` 는 `"matcher": "Bash"` 이고 항목에 `"timeout": 3, "onFailure": "continue"` 를 쓴다. AgentDeck 화면 안의 서브에이전트가
+     작업 공간(`--space`·`--tab`·`ABX_SPACE`)을 정하지 않고 abx 로 페이지를 쓰려 하면 그 명령을 거절하고 방법을 알려 준다.
+     메인 에이전트·화면 밖의 claude·판단이 안 되는 명령은 그대로 통과하고, 명령을 고치거나 기록하지 않는다.
+     hook 이 시간을 넘기거나 실패해도 명령은 막히지 않는다(`onFailure` 는 Claude Code 2.1.295 부터 읽고, 그 아래 판은 무시한다).
    - 바꾸기 전에 `settings.json.agentdeck-backup-<시각>` 백업을 남기고, 다른 hook·설정은 그대로 둔다.
    - **앱을 지우거나 옮겨도 안전하다**: 실행 파일이 없으면 아무것도 하지 않고 끝나 어떤 터미널의 claude 에도 오류가 나지 않는다.
    - 새로 시작하는(또는 다시 연) claude 세션부터 적용된다.

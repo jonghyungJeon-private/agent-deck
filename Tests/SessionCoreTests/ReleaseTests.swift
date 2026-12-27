@@ -95,7 +95,9 @@ final class GuardedHookTests: XCTestCase {
     func testUpgradeReplacesUnguardedWithoutTouchingOthers() throws {
         let daemon = "/Applications/ClaudeTerm.app/Contents/MacOS/ClaudeTermDaemon"
         var hooks: [String: Any] = [:]
-        for event in HookInstaller.events {
+        // 예전 판이 넣던 이벤트(PreToolUse 는 없었다)
+        let oldEvents = HookInstaller.events.filter { $0 != "PreToolUse" }
+        for event in oldEvents {
             hooks[event] = [["hooks": [["type": "command", "command": HookInstaller.unguardedCommand(daemon, "hook"), "timeout": 10]]]]
         }
         hooks["Stop"] = (hooks["Stop"] as! [Any]) + [["hooks": [["type": "command", "command": "say done"]]]]
@@ -106,7 +108,7 @@ final class GuardedHookTests: XCTestCase {
         XCTAssertEqual(try moved.status(), .outdated, "가드 없는 예전 형태·다른 경로는 갱신 대상")
         let same = HookInstaller(settingsURL: settings, executablePath: daemon)
         XCTAssertEqual(try same.status(), .outdated, "같은 경로라도 가드가 없으면 갱신 대상")
-        XCTAssertEqual(try moved.installedExecutablePaths(), Array(repeating: daemon, count: HookInstaller.events.count))
+        XCTAssertEqual(try moved.installedExecutablePaths(), Array(repeating: daemon, count: oldEvents.count))
         XCTAssertTrue(try moved.needsRepair(), "예전 경로 파일이 없으면 고칠 대상")
 
         let backup = try moved.install()
@@ -117,7 +119,7 @@ final class GuardedHookTests: XCTestCase {
             XCTAssertEqual(try commands(event).filter(moved.isOurs), [moved.command], event)
         }
         XCTAssertEqual(try commands("Stop").filter { !moved.isOurs($0) }, ["say done"])
-        XCTAssertEqual(try commands("PreToolUse"), ["rtk hook claude"])
+        XCTAssertEqual(try commands("PreToolUse"), ["rtk hook claude", moved.command])
         XCTAssertEqual(try json()["model"] as? String, "opus")
     }
 
