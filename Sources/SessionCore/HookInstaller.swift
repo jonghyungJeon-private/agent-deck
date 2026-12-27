@@ -3,22 +3,27 @@ import Foundation
 /// ~/.claude/settings.json(Codex 는 ~/.codex/hooks.json)에 이 앱의 hook 을 넣고 뺀다.
 /// 사용자의 다른 설정·hook 은 그대로 두고, 바꾸기 전에 백업(<파일>.agentdeck-backup-<시각>)을 남긴다.
 public struct HookInstaller {
-    /// 세션 기록(SessionStart/End)과 작업 상태(나머지) hook
+    /// 세션 기록(SessionStart/End), 서브에이전트의 abx 검사(PreToolUse), 작업 상태(나머지) hook
     public static let events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "StopFailure", "Notification",
-                                "PermissionRequest"]
+                                "PermissionRequest", "PreToolUse"]
+    /// 도구 이름으로 거르는 이벤트(Claude Code). PreToolUse 는 셸 명령만 본다.
+    public static let claudeMatchers = ["PreToolUse": "Bash"]
     /// 이 앱 hook 으로 알아보는 실행 파일 이름. 첫 것이 지금 이름이고, 나머지는 예전 이름
     /// (ClaudeTermDaemon = 0.3 까지의 AgentDeck/ClaudeTerm, ClaudeSessions = 그 전 앱) — 찾으면 "갱신하기" 대상, 연결 해제 때 함께 뺀다.
     public static let knownMarkers = ["AgentDeckDaemon", "ClaudeTermDaemon", "ClaudeSessions"]
 
     public let eventNames: [String]
     public let subcommand: String
+    public let matchers: [String: String]
     public let settingsURL: URL
     public let executablePath: String
     /// 이 앱이 넣은 hook 인지 알아보는 표식(실행 파일 이름들). 경로가 바뀌어도(앱 이동) 찾을 수 있게 끝부분만 본다.
     public let markers: [String]
 
     public init(settingsURL: URL = Paths.claudeSettings, executablePath: String, markers: [String] = HookInstaller.knownMarkers,
-                events: [String] = HookInstaller.events, subcommand: String = "hook") {
+                events: [String] = HookInstaller.events, subcommand: String = "hook",
+                matchers: [String: String] = HookInstaller.claudeMatchers) {
+        self.matchers = matchers
         self.eventNames = events
         self.subcommand = subcommand
         self.settingsURL = settingsURL
@@ -128,7 +133,9 @@ public struct HookInstaller {
         var hooks = removingOurs(from: settings["hooks"] as? [String: Any] ?? [:])
         for event in eventNames {
             var groups = hooks[event] as? [Any] ?? []
-            groups.append(["hooks": [["type": "command", "command": command, "timeout": 10]]])
+            var group: [String: Any] = ["hooks": [["type": "command", "command": command, "timeout": 10]]]
+            if let matcher = matchers[event] { group["matcher"] = matcher }
+            groups.append(group)
             hooks[event] = groups
         }
         settings["hooks"] = hooks
@@ -241,7 +248,8 @@ public extension HookInstaller {
     }
 
     static func codex(daemonPath: String, hooksURL: URL = CodexSessions.defaultHome.appendingPathComponent("hooks.json")) -> HookInstaller {
-        HookInstaller(settingsURL: hooksURL, executablePath: daemonPath, events: CodexHook.events, subcommand: "codex-hook")
+        HookInstaller(settingsURL: hooksURL, executablePath: daemonPath, events: CodexHook.events, subcommand: "codex-hook",
+                      matchers: [:])
     }
 }
 

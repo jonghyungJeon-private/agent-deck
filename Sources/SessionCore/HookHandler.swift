@@ -2,7 +2,8 @@ import Foundation
 import TermWire
 
 /// Claude Code hook 으로 실행되는 부분(`AgentDeckDaemon hook`). 어떤 경우에도 Claude 쪽에 오류를 내지 않고,
-/// 아무것도 출력하지 않는다(UserPromptSubmit 의 출력은 claude 문맥에 붙으므로).
+/// PreToolUse 거절 말고는 아무것도 출력하지 않는다(UserPromptSubmit 의 출력은 claude 문맥에 붙으므로).
+/// - PreToolUse(Bash): 서브에이전트가 작업 공간 없이 abx 를 쓰면 거절(`AbxHookGuard`)
 /// - SessionStart / SessionEnd: 세션 기록(되살리기·짝짓기)
 /// - UserPromptSubmit / Stop / StopFailure / Notification / PermissionRequest: 작업 상태(목록 표시·알림)
 public enum HookHandler {
@@ -22,6 +23,37 @@ public enum HookHandler {
         let error: String?
         /// Stop 때 아직 도는 백그라운드 일(하위 에이전트·셸 등)
         let background_tasks: BackgroundTaskList?
+    }
+
+    struct ToolEvent: Decodable {
+        struct ToolInput: Decodable { let command: String? }
+        let hook_event_name: String
+        let agent_id: String?
+        let tool_input: ToolInput?
+    }
+
+    /// PreToolUse 에서 거절할 때 낼 출력, 통과면 nil. 모든 Bash 호출마다 도는 빠른 길이라
+    /// 세션 기록·잠금·프로세스 조사를 하지 않는다.
+    static func preToolUseOutput(_ event: ToolEvent, environment: [String: String]) -> Data? {
+        guard let command = event.tool_input?.command,
+              let reason = AbxHookGuard.denyReason(command: command, agentId: event.agent_id, environment: environment)
+        else { return nil }
+        let output: [String: Any] = ["hookSpecificOutput": [
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        ]]
+        return try? JSONSerialization.data(withJSONObject: output, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// hook 입력 하나를 처리하고 표준 출력에 낼 것을 돌려준다(PreToolUse 거절 말고는 nil).
+    static func respond(input: Data, environment: [String: String], context: () -> Context,
+                        store: () -> SessionStore) throws -> Data? {
+        if let event = try? JSONDecoder().decode(ToolEvent.self, from: input), event.hook_event_name == "PreToolUse" {
+            return preToolUseOutput(event, environment: environment)
+        }
+        try handle(input: input, context: context(), store: store())
+        return nil
     }
 
     /// 상태를 적는 hook 이벤트
@@ -64,7 +96,8 @@ public enum HookHandler {
     public static func handle(input: Data, context: Context, store: SessionStore,
                               reservations: LaunchReservations = LaunchReservations()) throws {
         let event = try JSONDecoder().decode(Input.self, from: input)
-        guard SessionStore.isValidId(event.session_id) else { return }
+        // PreToolUse 는 기록할 것이 없다(빠른 길에서 읽지 못한 입력도 잠금을 잡지 않는다)
+        guard event.hook_event_name != "PreToolUse", SessionStore.isValidId(event.session_id) else { return }
         // 앱의 새로 고침·다른 hook 과 동시에 기록을 고치지 않도록 잠금 안에서 처리한다.
         try store.withLock {
             switch event.hook_event_name {
@@ -209,7 +242,10 @@ public enum HookHandler {
     public static func runFromCommandLine() -> Int32 {
         let input = FileHandle.standardInput.readDataToEndOfFile()
         do {
-            try handle(input: input, context: .current(), store: SessionStore())
+            if let output = try respond(input: input, environment: ProcessInfo.processInfo.environment,
+                                        context: { .current() }, store: { SessionStore() }) {
+                FileHandle.standardOutput.write(output)
+            }
         } catch {
             logError("\(error)")
         }
