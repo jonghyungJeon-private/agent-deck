@@ -261,9 +261,16 @@ enum BrowserHeader {
 /// 브라우저 상태 알약(🌐 + 상태). 브라우저 창 머리 줄에서는 누를 곳 없이 상태만 보인다(onClick nil).
 /// 글자는 늘 `textPrimary`(시스템 글꼴), 상태 색은 아이콘·테두리·옅은 바탕에만(한 색 = 한 뜻).
 final class BrowserChipView: NSView {
-    var indicator: BrowserIndicator = .idle {
+    /// 글과 상태 색(attention: 주의 — 테두리·바탕을 진하게)
+    struct Content: Equatable {
+        var text: String
+        var color: NSColor
+        var attention = false
+    }
+
+    var content = Content(BrowserIndicator.idle) {
         didSet {
-            guard indicator != oldValue else { return }
+            guard content != oldValue else { return }
             crossFadeNextChange()
             invalidateIntrinsicContentSize()
             needsDisplay = true
@@ -274,10 +281,7 @@ final class BrowserChipView: NSView {
     override var isFlipped: Bool { true }
 
     private var font: NSFont { TermAppearance.uiTextFont(TermAppearance.scaled(11), weight: .medium) }
-    private var text: String {
-        if case .waiting = indicator { return indicator.label + " !" }
-        return indicator.label
-    }
+    private var text: String { content.text }
 
     override var intrinsicContentSize: NSSize {
         let width = (text as NSString).size(withAttributes: [.font: font]).width
@@ -285,16 +289,16 @@ final class BrowserChipView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let color = indicator.color
+        let color = content.color
         let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
         let pill = NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
         TermAppearance.background.setFill()
         pill.fill() // 테두리 선 위에 놓이므로 바탕을 먼저
         // 옅은 바탕(14%, 주의는 20%) — 글자는 색이 아니라 textPrimary 라 대비는 늘 충분하다
-        color.withAlphaComponent(indicator.needsAttention ? 0.2 : 0.14).setFill()
+        color.withAlphaComponent(content.attention ? 0.2 : 0.14).setFill()
         pill.fill()
         // 늘 테두리를 그어 바탕과 구분한다(주의는 진하게)
-        color.withAlphaComponent(indicator.needsAttention ? 1 : 0.6).setStroke()
+        color.withAlphaComponent(content.attention ? 1 : 0.6).setStroke()
         pill.lineWidth = 1
         pill.stroke()
         let side = TermAppearance.scaled(13)
@@ -319,8 +323,19 @@ final class BrowserChipView: NSView {
 
     // 누를 곳이 없으면(브라우저 창 머리 줄의 상태 알약) 버튼이 아니라 상태 글자로 읽힌다
     override func accessibilityRole() -> NSAccessibility.Role? { onClick == nil ? .staticText : .button }
-    override func accessibilityLabel() -> String? { onClick == nil ? "브라우저 \(indicator.label)" : "브라우저 창 열기 — \(indicator.label)" }
+    override func accessibilityLabel() -> String? { onClick == nil ? "브라우저 \(content.text)" : "브라우저 창 열기 — \(content.text)" }
     override func accessibilityPerformPress() -> Bool { guard let onClick else { return false }; onClick(); return true }
+}
+
+extension BrowserChipView.Content {
+    /// 기다림은 느낌표를 붙인다(색만으로 구분하지 않게)
+    init(_ indicator: BrowserIndicator) {
+        self.init(text: indicator.label + (indicator.needsAttention ? " !" : ""), color: indicator.color, attention: indicator.needsAttention)
+    }
+
+    init(_ state: BrowserOverview.CardState) {
+        self.init(text: state.label + (state.needsAttention ? " !" : ""), color: state.color, attention: state.needsAttention)
+    }
 }
 
 /// 세션 하나의 브라우저 창(보는 곳이 "별도 창"인 세션). 창 크기가 곧 브라우저 크기(사람이 조작 중이거나 쉴 때 맞춘다).

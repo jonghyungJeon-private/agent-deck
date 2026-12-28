@@ -1417,6 +1417,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             print(model.browserWindows.targetPane?.debugTabs ?? "no browser window")
             print("browser-tabs end")
             fflush(stdout)
+        case "browser-overview":
+            // 브라우저 칸의 방식(모두 보기·크게 보기)·고른 것·칸(작업)마다 상태·브라우저마다 스트림과 watch 파일
+            print(model.browserWindows.targetPane?.debugOverview ?? "no browser window")
+            print("browser-overview end")
+            fflush(stdout)
+        case "browser-all":
+            // "모두 보기" 단추
+            model.browserWindows.targetPane?.debugShowAll()
+        case "browser-task":
+            // browser-task <작업 이름|main|s1>: 그 칸을 누른 것과 같게(크게 보기)
+            print("browser-task \(model.browserWindows.targetPane?.debugPickTask(argument) == true ? "ok" : "not found")")
+            fflush(stdout)
         case "browser-snap":
             // browser-snap <경로.png>: 맨 앞 브라우저 창 그림(탭 칩 줄·화면·AI 커서 확인용). 층까지 그린다
             // (cacheDisplay 는 직접 둔 층 — 화면 그림·커서 — 을 빼먹는다)

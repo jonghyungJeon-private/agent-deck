@@ -171,6 +171,25 @@ final class ScreencastDialogTests: XCTestCase {
         for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
 
+    /// 모두 보기 ↔ 크게 보기: 같은 연결에서 그림만 새 크기로 다시 받는다(다시 붙으면 떠 있는 대화상자에 답할 연결이 사라진다)
+    func testChangingSettingsRestartsTheScreencastOnTheSameSession() async throws {
+        let t = AutoTransport()
+        let stream = ScreencastStream(client: CDPClient(transport: t), settings: .overview)
+        try await stream.show(target: "T1")
+        XCTAssertTrue(stream.handle(dialogEvent("S-T1")))
+        stream.update(settings: .overview) // 같으면 아무것도 보내지 않는다
+        XCTAssertEqual(t.methods("Page.startScreencast").count, 1)
+        stream.update(settings: ScreencastSettings(quality: 85, maxWidth: 2560, maxHeight: 1600))
+        await until { t.methods("Page.startScreencast").count == 2 }
+        let starts = t.methods("Page.startScreencast").compactMap { $0["params"] as? [String: Any] }
+        XCTAssertEqual(starts.map { $0["maxWidth"] as? Int }, [800, 2560])
+        XCTAssertEqual(starts.map { $0["everyNthFrame"] as? Int }, [2, 1])
+        XCTAssertEqual(t.methods("Page.stopScreencast").count, 1)
+        XCTAssertEqual(t.methods("Target.attachToTarget").count, 1)
+        XCTAssertTrue(t.methods("Target.detachFromTarget").isEmpty)
+        XCTAssertEqual(stream.currentDialog?.targetId, "T1")
+    }
+
     func testDialogOnShownTabIsAnnouncedAnsweredAndCleared() async throws {
         let t = AutoTransport()
         let stream = ScreencastStream(client: CDPClient(transport: t))
