@@ -751,7 +751,14 @@ final class AbxWriterLeaseTests: XCTestCase {
         XCTAssertEqual((json["pid"] as? NSNumber)?.int32Value, getpid())
         first.release()
         let second = try XCTUnwrap(AbxWriterLease.acquire(stateDir: dir, session: "s", wait: 0))
+        XCTAssertFalse(try String(contentsOfFile: dir + "/s.writer", encoding: .utf8).contains("view"))
         second.release()
+        // 그림 크기만 맞추려는 것은 abx 가 기다리는 명령으로 세지 않게 표시한다
+        let view = try XCTUnwrap(AbxWriterLease.acquire(stateDir: dir, session: "s", wait: 0, forView: true))
+        let marked = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: dir + "/s.writer"))) as? [String: Any])
+        XCTAssertEqual(marked["for"] as? String, "view")
+        XCTAssertNotNil(marked["token"])
+        view.release()
         // 죽은 주인의 자리는 되찾는다
         try #"{"pid":999999,"token":"dead"}"#.write(toFile: dir + "/s.writer", atomically: true, encoding: .utf8)
         let third = try XCTUnwrap(AbxWriterLease.acquire(stateDir: dir, session: "s", wait: 0))

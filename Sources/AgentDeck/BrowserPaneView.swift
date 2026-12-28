@@ -3098,12 +3098,13 @@ final class BrowserFeed {
         Task { [weak self] in
             // abx 의 writer 자리를 잡고 크기를 바꾼다: 그동안 에이전트 동작은 시작하지 않고, 잡은 뒤 제어를 다시 보아
             // (그새 resume 등) AI 차례면 바꾸지 않는다 — 늦게 도착한 크기 변경이 AI 의 화면 배치를 바꾸지 않게.
-            let lease = AbxWriterLease.acquire(stateDir: session.stateDir, session: session.name, wait: first ? 5 : 1.5)
+            let lease = AbxWriterLease.acquire(stateDir: session.stateDir, session: session.name, wait: first ? 5 : 1.5, forView: true)
             var done = false
             if let lease {
                 // 자리를 잡은 것은 이 앱이라, 넘긴 탭의 상태는 "넘기는 중"(writer 가 살아 있음)으로 읽힌다 — 그것도 사람 차례다
                 let now = AbxStateReader().status(session)
-                if now.handoff != nil || now.handoff(of: target) != nil || now.control == .idle || (first && now.control == .agent) {
+                // 기다리는 사이 마지막 작업이 끝나 브라우저가 꺼졌으면 맞출 것이 없다
+                if now.running, now.handoff != nil || now.handoff(of: target) != nil || now.control == .idle || (first && now.control == .agent) {
                     done = await stream.fit(to: size)
                 }
                 lease.release()

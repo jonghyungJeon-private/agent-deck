@@ -154,13 +154,14 @@ public final class AbxWriterLease {
     }
 
     /// 잡으면 돌려준다. 다른 쪽(에이전트 동작)이 잡고 있으면 `wait` 동안 기다리다 nil.
-    public static func acquire(stateDir: String, session: String, wait: TimeInterval = 1.5) -> AbxWriterLease? {
+    /// `forView`: 그림 크기만 맞추려는 것(할 일이 있는 명령이 아님) — 마지막 `abx done` 이 이것 때문에 브라우저를 켜 두지 않는다.
+    public static func acquire(stateDir: String, session: String, wait: TimeInterval = 1.5, forView: Bool = false) -> AbxWriterLease? {
         let fm = FileManager.default
         try? fm.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
         let path = (stateDir as NSString).appendingPathComponent(session + ".writer")
         let token = UUID().uuidString.lowercased()
         let tmp = path + "." + token
-        let body = #"{"pid":\#(getpid()),"token":"\#(token)"}"#
+        let body = #"{"pid":\#(getpid()),"token":"\#(token)"\#(forView ? #","for":"view""# : "")}"#
         guard fm.createFile(atPath: tmp, contents: Data(body.utf8)) else { return nil }
         defer { unlink(tmp) }
         let deadline = Date().addingTimeInterval(wait)
