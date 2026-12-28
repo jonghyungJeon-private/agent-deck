@@ -503,6 +503,13 @@ final class TermModel: ObservableObject {
         }
         browserStore.onChange = { [weak self] states in self?.browserChanged(states) }
         browserAuto.discovered = { [weak self] in self?.browserStore.snapshotHadPanes ?? false }
+        browserAuto.sessionResting = { [weak self] id in
+            switch self?.realRows.first(where: { $0.id == id })?.status {
+            case .done, .idle: return true
+            default: return false
+            }
+        }
+        browserAuto.rest = { [weak self] id, seconds in self?.restEnded(id, unusedFor: seconds) }
         browserStore.start()
         // 쓰지 않는 브라우저 쉬게 하기(설정 → 브라우저): 1분마다 본다(시험: AGENTDECK_IDLE_REST_SECONDS 면 그 시간·5초마다)
         Timer.scheduledTimer(withTimeInterval: Self.idleRestOverride == nil ? 60 : 5, repeats: true) { [weak self] _ in self?.restIdleBrowsers() }
@@ -870,7 +877,9 @@ final class TermModel: ObservableObject {
 
     /// newRows = 진짜 줄(알림·배지·되살리기 정보), displayRows = 보이는 줄(시험용 덧씌움이 없으면 같다)
     private func show(_ newRows: [PaneRow], display displayRows: [PaneRow], _ newGroups: [FolderGroup], daemonPid: Int32, instance: String?) {
+        let statusChanged = realRows.map(\.status) != newRows.map(\.status) || realRows.map(\.id) != newRows.map(\.id)
         realRows = newRows
+        if statusChanged { browserAuto.sessionsChanged() } // 턴이 끝났거나 다시 시작했다(끝나면 끄기)
         restarter.update(newRows)
         if displayRows != rows {
             rows = displayRows
@@ -938,7 +947,7 @@ final class TermModel: ObservableObject {
         let newlyDormant = next.dormant != workspace.dormant
         if changed || first { setWorkspace(next, render: true) }
         applyCollapsePolicy()
-        if requested.activate {
+        if requested.activate, !AgentDeckEnv.isOn("NO_ACTIVATE") {
             NSApp.activate(ignoringOtherApps: true)
             (NSApp.windows.first { $0.canBecomeMain && $0.isVisible } ?? NSApp.windows.first)?.makeKeyAndOrderFront(nil)
         }
@@ -1364,6 +1373,12 @@ final class TermModel: ObservableObject {
                 rest(session, unusedFor: Int(limit))
             }
         }
+    }
+
+    /// 작업이 끝난 화면의 켜진 브라우저를 모두 끈다(끝나면 끄기 — 로그인·프로필은 남는다)
+    private func restEnded(_ id: String, unusedFor seconds: Int) {
+        let reader = AbxStateReader()
+        for session in reader.sessions(.pane(id)) where reader.status(session).running { rest(session, unusedFor: seconds) }
     }
 
     /// 브라우저 하나를 쉬게 한다. abx 가 writer 자리를 잡은 뒤 다시 잰다: 그사이 AI 가 쓰기 시작했으면(사용 기록·입력 잠금) 끄지 않는다

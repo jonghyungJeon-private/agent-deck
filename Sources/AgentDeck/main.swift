@@ -23,7 +23,8 @@ TermAppearance.registerBundledFonts()
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+// 시험용(AGENTDECK_NO_ACTIVATE=1): Dock·⌘Tab 에 나오지 않는 앱으로 띄워 창을 열어도 사용 중인 앱의 포커스를 뺏지 않는다
+app.setActivationPolicy(AgentDeckEnv.isOn("NO_ACTIVATE") ? .accessory : .regular)
 app.run()
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {

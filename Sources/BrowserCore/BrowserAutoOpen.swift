@@ -58,7 +58,7 @@ extension AbxStateReader {
     }
 }
 
-/// 에이전트가 브라우저를 쓰기 시작하면 작은 창을 자동으로 열고, 결과 없이 끝내면 자동으로 닫는 규칙(순수 로직).
+/// 에이전트가 브라우저를 쓰기 시작하면 작은 창을 자동으로 열고, 확인할 것 없이 끝나면 브라우저를 끄고 화면을 닫는 규칙(순수 로직).
 /// 화면(ToolWindowsController)은 이 값에 신호(제어 상태·done.json·사람의 열고 닫음·조작)를 알리고 돌려받은 결정대로 한다.
 /// 상태는 세션마다 하나, 메모리에만 둔다(저장하는 것은 기존 열림 기록뿐).
 public struct BrowserAutoState: Equatable, Sendable {
@@ -68,10 +68,20 @@ public struct BrowserAutoState: Equatable, Sendable {
     public var runStartedAt: Int64
     /// 이 앱이 자동으로 연 창(사람이 열었거나 결과를 남기면 false)
     public var autoOpened = false
-    /// 자동으로 연 뒤 사람이 창 안을 눌렀거나 제어를 가져왔다
+    /// 이번 작업 중에 사람이 창 안을 눌렀거나 제어를 가져왔다
     public var userInteracted = false
     /// 이번 작업 중에 사람이 창을 닫았다 — 같은 작업에서는 다시 열지 않는다
     public var dismissedThisRun = false
+    /// 이번 작업이 시작됐고 아직 "끝나면 끄기"로 정리하지 않았다
+    public var runOpen = false
+    /// 끝나서 끈 때(ms). 새 작업이 시작되면 nil
+    public var endedAt: Int64?
+    /// 이때(ms) 화면을 닫기로 했다. 그 전에 새 작업이 시작되면 거둔다
+    public var closeAt: Int64?
+    /// 세션의 턴이 끝난 것을 본 때(ms)
+    public var restingSince: Int64?
+    /// 끝나서 저절로 닫은 화면이다 — 다음 작업 때 보던 대로 다시 연다
+    public var autoClosed = false
     /// 이미 처리한 done.json 의 `at`
     public var lastDoneAt: Int64?
     /// "결과 있음" 알약을 보일 시각(ms)까지. nil = 없음
@@ -107,7 +117,46 @@ public enum BrowserAutoPolicy {
         }
     }
 
-    public enum Panel: Equatable, Sendable { case keep, open, close }
+    public enum Panel: Equatable, Sendable { case keep, open }
+
+    /// 모든 작업이 done 일 때 "끝남"을 보이고 화면을 닫기까지
+    public static let closeDelay: Int64 = 5_000
+    /// done 없이 턴이 끝났을 때 끄기까지(그동안 아무 작업도 브라우저를 쓰지 않아야 한다)
+    public static let turnEndDelay: Int64 = 60_000
+
+    /// 끝나면 끄기에 필요한 바깥 사정
+    public struct EndContext: Equatable, Sendable {
+        /// 브라우저 화면이 어딘가에(작은 창·도크·별도 창) 열려 있다
+        public var open: Bool
+        /// 사용자가 탭을 고정했다
+        public var pinned: Bool
+        /// 세션의 턴이 끝나 쉰다(완료·쉬는 중 — 입력 대기·오케스트레이션·백그라운드 일은 아님)
+        public var sessionResting: Bool
+
+        public init(open: Bool, pinned: Bool, sessionResting: Bool) {
+            self.open = open
+            self.pinned = pinned
+            self.sessionResting = sessionResting
+        }
+    }
+
+    public struct EndDecision: Equatable, Sendable {
+        /// 화면을 닫는다(사용자가 닫은 것으로 기록하지 않는다)
+        public var close = false
+        /// 저절로 닫았던 화면을 다시 연다
+        public var open = false
+        /// 켜진 브라우저마다 `abx rest --if-unused-for <초>`
+        public var rest: Int?
+        /// 바뀐 것이 없어도 이때(ms) 다시 본다
+        public var recheckAt: Int64?
+
+        public init(close: Bool = false, open: Bool = false, rest: Int? = nil, recheckAt: Int64? = nil) {
+            self.close = close
+            self.open = open
+            self.rest = rest
+            self.recheckAt = recheckAt
+        }
+    }
 
     /// 제어 상태에서 본 에이전트 작업의 단계
     public enum RunPhase: Equatable, Sendable {
@@ -133,8 +182,15 @@ public enum BrowserAutoPolicy {
     }
 
     /// 모든 브라우저를 합친 단계: 하나라도 일하면 working, 아니면 하나라도 사람 차례면 other
-    public static func phase(ofAll statuses: [AbxStatus]) -> RunPhase {
-        let phases = statuses.map { phase(of: $0) }
+    /// 사람이 쥔 탭만 남고 그 브라우저의 작업이 모두 done 이면 끝난 것으로 본다(다음 작업이 새 시작이 되게).
+    public static func phase(ofAll browsers: [BrowserOverview.Browser]) -> RunPhase {
+        let phases = browsers.map { browser -> RunPhase in
+            let phase = phase(of: browser.status)
+            guard phase == .other, browser.status.control == .idle, !browser.dones.isEmpty,
+                  browser.liveHandoffs.allSatisfy({ $0.by == .user }),
+                  browser.status.tasks(at: 0).allSatisfy({ covered($0, in: browser) }) else { return phase }
+            return .finished
+        }
         if phases.contains(.working) { return .working }
         return phases.contains(.other) ? .other : .finished
     }
@@ -146,9 +202,46 @@ public enum BrowserAutoPolicy {
             guard browser.status.running else { return false }
             if !browser.liveHandoffs.isEmpty { return true }
             return browser.status.tasks(at: now).contains { task in
-                if let done = browser.dones[task.key], AbxTask.covered(usedAt: task.usedAt, by: done) { return false }
+                if covered(task, in: browser) { return false }
                 return task.working || task.key != AbxTask.mainKey || (task.usedAt ?? 0) >= Double(since)
             }
+        }
+    }
+
+    /// 그 작업이 done 을 남겼고 그 뒤로 쓰지 않았다
+    private static func covered(_ task: AbxTask, in browser: BrowserOverview.Browser) -> Bool {
+        browser.dones[task.key].map { AbxTask.covered(usedAt: task.usedAt, by: $0) } ?? false
+    }
+
+    /// 켜진 브라우저의 이번 실행(`since` 뒤) 가장 늦은 done 이 다른 작업이 남았다고 한다
+    static func othersRemain(_ browsers: [BrowserOverview.Browser], since: Int64) -> Bool {
+        browsers.contains { browser in
+            guard browser.status.running else { return false }
+            let latest = browser.dones.values.filter { $0.at >= since }.max { $0.at < $1.at }
+            return (latest?.remainingAgentTabs ?? 0) > 0
+        }
+    }
+
+    /// 이번 실행의 모든 작업이 done 이다
+    static func allDone(_ browsers: [BrowserOverview.Browser], since: Int64, now: Int64) -> Bool {
+        browsers.contains { $0.dones.values.contains { $0.at >= since } }
+            && !othersRemain(browsers, since: since) && !stillActive(browsers, since: since, now: now)
+    }
+
+    /// "끝나서 껐습니다": 켜진 브라우저가 없고, 끝나서 정리했거나 작업이 done 을 남겼다
+    public static func endedOff(_ browsers: [BrowserOverview.Browser], endedAt: Int64?) -> Bool {
+        !browsers.contains(where: \.status.running) && (endedAt != nil || browsers.contains { !$0.dones.isEmpty })
+    }
+
+    /// 사용자의 확인이 필요한 것이 남았다: 결과로 남긴 탭, 넘긴 탭(전체 넘김 포함), 답하지 않은 대화상자, 사용자의 탭
+    public static func needsUser(_ browsers: [BrowserOverview.Browser]) -> Bool {
+        browsers.contains { browser in
+            let status = browser.status
+            if status.handoff != nil || !browser.liveHandoffs.isEmpty { return true }
+            guard status.running else { return false }
+            return [.user, .switching].contains(status.control) || !browser.dialogs.isEmpty
+                || browser.dones.values.contains { $0.requested.contains(where: browser.hasTab) }
+                || status.tabs.contains { $0.taskKey == nil && !BrowserTabs.blank($0.url) && browser.hasTab($0.targetId) }
         }
     }
 
@@ -175,11 +268,9 @@ extension BrowserAutoState {
         case .working:
             guard !agentActive else { return .keep }
             agentActive = true
-            runStartedAt = now - BrowserAutoPolicy.startSlop
-            badgeUntil = nil // 새 작업이 시작되면 지난 결과 알림은 거둔다
-            guard !baseline, !context.panelOpen, context.setting, context.floatPresentation, !dismissedThisRun else { return .keep }
+            let reopen = startRun(now)
+            guard !baseline, !context.panelOpen, !dismissedThisRun, reopen || (context.setting && context.floatPresentation) else { return .keep }
             autoOpened = true
-            userInteracted = false
             return .open
         case .finished:
             guard agentActive else { return .keep }
@@ -191,15 +282,68 @@ extension BrowserAutoState {
         }
     }
 
-    /// 사람이 작은 창을 열었다(🌐·⌘⇧B…): 자기 창이다 — 자동으로 닫지 않는다. 결과 알림도 거둔다(보는 중).
+    /// 새 작업의 시작을 기록한다. 끝나서 저절로 닫았던 화면이면 true(다시 연다)
+    private mutating func startRun(_ now: Int64) -> Bool {
+        defer { autoClosed = false }
+        runStartedAt = now - BrowserAutoPolicy.startSlop
+        badgeUntil = nil // 새 작업이 시작되면 지난 결과 알림은 거둔다
+        userInteracted = false
+        runOpen = true
+        endedAt = nil
+        closeAt = nil
+        restingSince = nil
+        return autoClosed
+    }
+
+    /// 끝나면 끄기: 상태를 읽을 때마다(`done`·`observe` 다음에), 세션 상태가 바뀔 때, `recheckAt` 에 부른다.
+    /// ① 모든 브라우저의 모든 작업이 done → 5초 뒤 닫는다 ② done 없이 턴이 끝남 → 60초 동안 쓰지 않으면 끄고 닫는다.
+    /// 확인이 필요한 것이 남았거나, 사용자가 이번 작업 중 화면을 눌렀거나 탭을 고정했으면 그대로 둔다. 작업 하나에 한 번만 한다.
+    public mutating func ending(_ browsers: [BrowserOverview.Browser], now: Int64,
+                                context: BrowserAutoPolicy.EndContext) -> BrowserAutoPolicy.EndDecision {
+        restingSince = context.sessionResting ? restingSince ?? now : nil
+        let running = browsers.contains(where: \.status.running)
+        let lastUse = browsers.filter(\.status.running).flatMap(\.status.tabs).compactMap(\.usedAt).max().map { Int64($0) }
+        if let endedAt, let lastUse, lastUse > endedAt {
+            // 끄려는 순간 다시 썼다(abx 가 끄지 않는다): 잠금이 이어져 시작이 따로 보이지 않는다
+            return .init(open: startRun(lastUse) && !context.open)
+        }
+        guard runOpen, !userInteracted, !context.pinned, !BrowserAutoPolicy.needsUser(browsers) else {
+            closeAt = nil
+            return .init()
+        }
+        let at: Int64, unused: Int
+        if BrowserAutoPolicy.allDone(browsers, since: runStartedAt, now: now) {
+            at = closeAt ?? now + BrowserAutoPolicy.closeDelay
+            closeAt = at
+            unused = Int(BrowserAutoPolicy.closeDelay / 1000)
+        } else {
+            closeAt = nil
+            guard let restingSince, running || context.open else { return .init() }
+            at = max(restingSince, lastUse ?? 0) + BrowserAutoPolicy.turnEndDelay
+            unused = Int(BrowserAutoPolicy.turnEndDelay / 1000)
+        }
+        guard now >= at else { return .init(recheckAt: at) }
+        runOpen = false
+        endedAt = now
+        closeAt = nil
+        autoClosed = context.open
+        return .init(close: context.open, rest: running ? unused : nil)
+    }
+
+    /// 사람이 브라우저 화면을 열었다(🌐·⌘⇧B…): 저절로 닫을 때를 처음부터 다시 센다. 결과 알림도 거둔다(보는 중).
     public mutating func userOpened() {
         autoOpened = false
+        autoClosed = false
+        dismissedThisRun = false
+        closeAt = nil
+        restingSince = nil
         badgeUntil = nil
     }
 
     /// 사람이 작은 창을 닫았다. 작업이 도는 중이면 같은 작업에서는 다시 열지 않는다.
     public mutating func userClosed() {
         autoOpened = false
+        autoClosed = false
         badgeUntil = nil
         if agentActive { dismissedThisRun = true }
     }
@@ -215,7 +359,7 @@ extension BrowserAutoState {
     public mutating func looked() { badgeUntil = nil }
 
     /// 모든 브라우저의 done 파일을 함께 받는다(여러 작업). 새로 끝난 작업이 없으면 `handled == false`.
-    /// 결과를 남긴 작업이 있으면 가장 늦은 것을 보인다. 결과가 없으면, 모든 작업이 끝났을 때만 예전 규칙으로 닫는다.
+    /// 결과를 남긴 작업이 있으면 가장 늦은 것을 보인다. 닫는 것은 `ending` 이 정한다.
     public mutating func done(browsers: [BrowserOverview.Browser], now: Int64,
                               context: BrowserAutoPolicy.Context) -> BrowserAutoPolicy.DoneDecision {
         var fresh: [(task: BrowserOverview.TaskRef, done: AbxDone)] = []
@@ -234,12 +378,6 @@ extension BrowserAutoState {
         if let result = fresh.filter({ !$0.done.requested.isEmpty }).max(by: { $0.done.at < $1.done.at }) {
             combined = result.done
             source = result.task.browser
-        } else {
-            // 새로 온 것만이 아니라 브라우저마다 가장 늦은 done 이 남은 작업이 없다고 해야 한다
-            let remaining = browsers.contains { browser in
-                (browser.dones.values.max { $0.at < $1.at }?.remainingAgentTabs ?? 0) > 0
-            }
-            combined.remainingAgentTabs = remaining || BrowserAutoPolicy.stillActive(browsers, since: runStartedAt, now: now) ? 1 : 0
         }
         combined.at = max(latest.at, (lastDoneAt ?? 0) + 1) // 작업마다 걸렀으므로 늦게 읽힌 것도 처리한다
         return done(combined, browser: source, now: now, context: context)
@@ -253,6 +391,8 @@ extension BrowserAutoState {
         guard done.at >= runStartedAt, done.at > (lastDoneAt ?? 0) else { return ignored }
         lastDoneAt = done.at
         dismissedThisRun = false // 신호가 왔다: 이번 작업의 닫음 기록은 거둔다
+        runOpen = true // 너무 짧아 시작을 보지 못한 작업도 끝나면 끈다
+        endedAt = nil
 
         if let tab = done.requested.first {
             // 사용자에게 남긴 결과: 열어 둔 창은 그대로 두고, 닫혀 있고 자동 열기가 켜져 있으면 연다. 첫 탭을 보인다.
@@ -260,16 +400,9 @@ extension BrowserAutoState {
             var panel = BrowserAutoPolicy.Panel.keep
             if context.floatPresentation, !context.panelOpen, context.setting { panel = .open }
             let shows = context.floatPresentation && (context.panelOpen || context.setting)
-            // 결과를 남긴 창은 이제 사람이 볼 것이라 자동으로 닫지 않는다
-            autoOpened = false
-            if panel == .open { userInteracted = false }
+            autoOpened = false // 결과를 남긴 창은 이제 사람이 볼 것이다
             return BrowserAutoPolicy.DoneDecision(handled: true, panel: panel,
                                                   show: shows ? BrowserOverview.TabRef(browser: browser, targetId: tab) : nil, badge: true)
-        }
-        // 보여 줄 것이 없다: 자동으로 열었고 사람이 건드리지 않았고 다른 일도 없으면 닫는다
-        if done.remainingAgentTabs == 0, autoOpened, !userInteracted, context.panelOpen, context.floatPresentation {
-            autoOpened = false
-            return BrowserAutoPolicy.DoneDecision(handled: true, panel: .close, show: nil, badge: false)
         }
         return BrowserAutoPolicy.DoneDecision(handled: true, panel: .keep, show: nil, badge: false)
     }

@@ -338,6 +338,18 @@ extension BrowserChipView.Content {
     }
 }
 
+extension NSWindow {
+    /// 앞으로 가져온다. 시험용 `AGENTDECK_NO_ACTIVATE=1` 이면 뒤에 둔다(사용 중인 다른 앱의 포커스를 뺏지 않게)
+    func present() {
+        if AgentDeckEnv.isOn("NO_ACTIVATE") { orderBack(nil) } else { makeKeyAndOrderFront(nil) }
+    }
+
+    /// 키보드를 가져가지 않고 보인다
+    func presentQuietly() {
+        if AgentDeckEnv.isOn("NO_ACTIVATE") { orderBack(nil) } else { orderFront(nil) }
+    }
+}
+
 /// 세션 하나의 브라우저 창(보는 곳이 "별도 창"인 세션). 창 크기가 곧 브라우저 크기(사람이 조작 중이거나 쉴 때 맞춘다).
 /// 닫아도 브라우저·에이전트는 계속 돈다(보기만 닫힌다). 위치·크기는 세션별로 기억한다. 칸(BrowserPaneView)은
 /// BrowserWindows 가 세션마다 하나 들고 있어, 세션 창 안으로 옮겨도 같은 칸(고른 탭·크기 기록)이 그대로 간다.
@@ -377,14 +389,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         window?.level = floating ? .floating : .normal
     }
 
-    func show() {
+    /// `quietly`: 자동으로 다시 여는 것 — 키보드를 가져가지 않고, 다른 앱을 쓰는 중이면 그 앱의 창을 가리지 않는다
+    func show(quietly: Bool = false) {
         guard let window else { return }
         // 세션 창 안에서 데려온 칸이면 여기로 옮겨 단다
         if window.contentView !== pane { window.contentView = pane }
         pane.docked = false
         pane.attach()
-        showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
+        guard !quietly else { window.presentQuietly(); return }
+        window.present()
         window.makeFirstResponder(pane.focusTarget)
     }
 
@@ -398,7 +411,19 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// 창이 닫힘(빨간 단추·⌘W) — 세션 창 안 안내 문구가 바뀐다
     var onClose: (() -> Void)?
 
+    /// 사람이 창을 닫았다(자동으로 닫거나 세션이 닫힌 것이 아니다)
+    var onUserClose: (() -> Void)?
+
+    /// 앱이 닫는다: 사람이 닫은 것으로 알리지 않는다
+    func closeQuietly() {
+        let userClose = onUserClose
+        onUserClose = nil
+        close()
+        onUserClose = userClose
+    }
+
     func windowWillClose(_ notification: Notification) {
+        onUserClose?()
         pane.detach()
         DispatchQueue.main.async { [weak self] in self?.onClose?() }
     }
@@ -429,6 +454,13 @@ final class BrowserWindows {
     var onPaneInteraction: ((String) -> Void)?
     private var prefs: BrowserDisplayPrefs
     private var observers: [NSObjectProtocol] = []
+
+    /// 사람이 별도 창을 열거나 닫았다(자동은 제외)
+    var onWindowToggled: ((String, Bool) -> Void)?
+    /// 그 세션의 칸에서 답하지 않은 대화상자가 바뀜
+    var onPaneDialogs: (() -> Void)?
+    /// 꺼진 브라우저가 작업이 끝나서 끈 것인가
+    var endedOff: ((String) -> Bool)?
 
     /// 마지막으로 연 창의 화면(키 창이 아닐 때 시험 명령이 쓴다)
     private(set) var lastOpened: String?
@@ -467,8 +499,36 @@ final class BrowserWindows {
         let pane = BrowserPaneView(owner: owner, frame: NSRect(x: 0, y: 0, width: 1024, height: 760))
         pane.displayMenu = { [weak self] in self?.menu(for: owner) ?? NSMenu() }
         pane.onUserInteraction = { [weak self] in self?.onPaneInteraction?(owner) }
+        pane.onDialogs = { [weak self] in self?.onPaneDialogs?() }
+        pane.endedOff = { [weak self] in self?.endedOff?(owner) == true }
         panes[owner] = pane
         return pane
+    }
+
+    /// 이미 만든 칸(없으면 nil)
+    func existingPane(_ owner: String) -> BrowserPaneView? { panes[owner] }
+
+    /// 별도 창이 열려 있나(최소화해 둔 것도)
+    func windowOpen(_ owner: String) -> Bool {
+        guard let window = controllers[owner]?.window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
+    /// 끝나서 저절로 닫는다 / 다음 작업 때 보던 자리에 다시 연다(칸은 그대로 둔다)
+    func autoSetWindow(_ owner: String, open: Bool) {
+        guard windowOpen(owner) != open else { return }
+        if open { window(owner, title: nil).show(quietly: true) } else { controllers[owner]?.closeQuietly() }
+        if dock.owner == owner { dock.refresh() }
+    }
+
+    /// 그 세션의 별도 창(없으면 만든다)
+    private func window(_ owner: String, title: String?) -> BrowserWindowController {
+        let controller = controllers[owner] ?? BrowserWindowController(pane: pane(owner), title: title ?? titleFor?(owner) ?? "…")
+        controllers[owner] = controller
+        controller.onClose = { [weak self] in if self?.dock.owner == owner { self?.dock.refresh() } }
+        controller.onUserClose = { [weak self] in self?.onWindowToggled?(owner, false) }
+        controller.apply(display(owner).level)
+        return controller
     }
 
     /// 세션의 브라우저를 보는 곳에 보인다(⇧⌘B·칩·목록 아이콘·알림): 별도 창이면 그 창을 앞으로, 세션 창 안이면 도구를 꺼내 그 세션으로.
@@ -476,17 +536,16 @@ final class BrowserWindows {
         lastOpened = owner
         switch display(owner).placement {
         case .window:
-            let controller = controllers[owner] ?? BrowserWindowController(pane: pane(owner), title: title ?? titleFor?(owner) ?? "…")
-            controllers[owner] = controller
-            controller.onClose = { [weak self] in if self?.dock.owner == owner { self?.dock.refresh() } }
+            let opened = !windowOpen(owner)
+            let controller = window(owner, title: title)
             if let title = title ?? titleFor?(owner) { controller.setTitle(title) }
             if dock.owner == owner {
                 dock.refresh() // 도크가 이 칸을 들고 있었으면 내려놓게(한 곳에만)
                 // 세션 창 안에서 보던 세션을 창으로 옮겼다: 빈 도구가 자리를 차지하지 않게 숨긴다(⌘⇧B·"여기서 보기"로 다시)
                 if dockVisible?() == true, dock.hosted == nil { moveDock?(.hidden) }
             }
-            controller.apply(display(owner).level)
             controller.show()
+            if opened { onWindowToggled?(owner, true) }
             if dock.owner == owner { dock.refresh() } // 안내: "창에서 보는 중"
         case .dock:
             controllers[owner]?.release()
@@ -496,7 +555,7 @@ final class BrowserWindows {
             // 세션 창이 최소화됐거나 뒤에 있으면 앞으로(알림을 눌러 왔을 때도 바로 보이게)
             if let window = dock.view.window {
                 if window.isMiniaturized { window.deminiaturize(nil) }
-                window.makeKeyAndOrderFront(nil)
+                window.present()
             }
             dock.focus()
         }
@@ -618,7 +677,7 @@ final class BrowserWindows {
 
     /// 세션이 닫힘: 창·도크에서 내리고 칸을 끝낸다
     func close(owner: String) {
-        controllers[owner]?.close()
+        controllers[owner]?.closeQuietly()
         controllers[owner] = nil
         if dock.owner == owner { dock.follow(nil, force: true) }
         panes.removeValue(forKey: owner)?.dispose()

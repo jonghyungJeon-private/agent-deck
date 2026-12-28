@@ -57,10 +57,11 @@ public struct BrowserViewOptions: Codable, Equatable {
         self.idleRest = idleRest
     }
 
-    /// 쉬게 할 때인가: 돌고 있고, 아무도 쥐지 않았고(AI 잠금·사람에게 넘김 없음), 화면에 보이지 않고, 마지막 사용에서 idleRest 만큼 지남
+    /// 쉬게 할 때인가: 돌고 있고, 아무도 쥐지 않았고(AI 잠금·사람에게 넘김 없음), 화면에 보이지 않고, 마지막 사용에서 idleRest 만큼 지남.
+    /// 닫힌 탭이 남긴 넘김 파일은 넘긴 것으로 치지 않는다
     public static func shouldRest(_ status: AbxStatus, lastUsed: Date?, now: Date, limit: TimeInterval?, shown: Bool) -> Bool {
         guard let limit, status.running, status.control == .idle,
-              status.handoffs?.isEmpty != false, !shown, let lastUsed else { return false }
+              status.liveHandoffs(hasTab: { id in status.tabs.contains { $0.targetId == id } }).isEmpty, !shown, let lastUsed else { return false }
         return now.timeIntervalSince(lastUsed) >= limit
     }
 

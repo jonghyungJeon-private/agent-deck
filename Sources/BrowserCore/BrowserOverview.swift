@@ -333,9 +333,9 @@ public struct BrowserOverview: Equatable, Sendable {
                 handoffs[key, default: []].append(handoff)
             }
         }
-        // 브라우저 전체를 넘겼으면 활성 탭의 작업에만 보인다(활성 탭이 사람의 것이면 칸이 없다)
+        // 브라우저 전체를 넘겼으면 활성 탭의 작업에만 보인다(활성 탭이 사람의 것이면 칸이 없다). 활성 탭을 모르면 첫 작업이나 main 에
         let whole = status.handoff != nil || status.control == .user || status.control == .switching
-        let wholeKey = whole ? status.activeTab?.taskKey : nil
+        let wholeKey = !whole ? nil : status.activeTab == nil ? tasks.first?.key ?? AbxTask.mainKey : status.activeTab?.taskKey
 
         for task in tasks {
             let ref = TaskRef(browser: browser.id, task: task.key)
@@ -362,7 +362,7 @@ public struct BrowserOverview: Equatable, Sendable {
                 switching = handoff.switching
             } else if key == wholeKey {
                 state = status.handoff == AbxHandoff.takeMessage ? .userControlling : .needsUser
-                target = status.activeTab?.targetId
+                target = status.activeTab?.targetId ?? target
                 switching = status.control == .switching
             } else if task?.working == true, !finished {
                 state = .working
