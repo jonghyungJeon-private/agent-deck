@@ -53,6 +53,10 @@ public struct AbxStatus: Codable, Equatable, Sendable {
         public var space: Space?
         /// 흉내 내는 기기(`abx device` — 폰·태블릿·창 크기). 없으면 보통 창(데스크톱)
         public var device: Device? = nil
+        /// 그 작업(공간·main)의 현재 탭. 없으면 아니거나 예전 abx
+        public var current: Bool? = nil
+        /// 에이전트가 이 탭을 마지막으로 쓴 때(ms). 긴 명령 중에는 5초 안에 갱신된다. 예전 abx 면 없다
+        public var usedAt: Double? = nil
 
         public struct Device: Codable, Equatable, Sendable {
             /// abx 기기 목록의 id(`iphone-16-pro`) 또는 직접 준 크기(`390x844@3,mobile`)
@@ -94,6 +98,10 @@ public struct AbxStatus: Codable, Equatable, Sendable {
     /// 탭마다 흉내 내는 기기(CDP target id → 기기, abx 기기 홀더가 쓰는 `<세션>.devices.json`). 파일로 읽을 때만 있다.
     /// 탭 목록(`tabs`)보다 새것: abx 가 아직 적지 않은 탭(사람이 연 팝업 — 연 탭의 기기를 물려받는다)도 있다
     public var devices: [String: Tab.Device]? = nil
+    /// 탭 단위로 넘긴 것(`<세션>.handoff.<targetId>.json`). 예전 abx 면 없다. `handoff`(글자)는 브라우저 전체를 넘긴 것
+    public var handoffs: [AbxHandoff]? = nil
+    /// 로그인이 분리된 추가 브라우저 목록(`<세션>.browsers.json`). 예전 abx 면 없다
+    public var browsers: [AbxBrowserEntry]? = nil
 
     /// 그 탭의 기기(nil = 보통 창)
     public func device(of targetId: String) -> Tab.Device? {

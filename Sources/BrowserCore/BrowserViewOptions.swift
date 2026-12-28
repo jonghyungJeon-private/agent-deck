@@ -59,7 +59,8 @@ public struct BrowserViewOptions: Codable, Equatable {
 
     /// 쉬게 할 때인가: 돌고 있고, 아무도 쥐지 않았고(AI 잠금·사람에게 넘김 없음), 화면에 보이지 않고, 마지막 사용에서 idleRest 만큼 지남
     public static func shouldRest(_ status: AbxStatus, lastUsed: Date?, now: Date, limit: TimeInterval?, shown: Bool) -> Bool {
-        guard let limit, status.running, status.control == .idle, !shown, let lastUsed else { return false }
+        guard let limit, status.running, status.control == .idle,
+              status.handoffs?.isEmpty != false, !shown, let lastUsed else { return false }
         return now.timeIntervalSince(lastUsed) >= limit
     }
 

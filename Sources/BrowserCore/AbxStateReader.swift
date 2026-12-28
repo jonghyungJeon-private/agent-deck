@@ -8,6 +8,8 @@ import Foundation
 /// - CDP 주소: 실행 옵션(`<세션>.launch.json`)의 프로필 폴더에 Chrome 이 쓰는 `DevToolsActivePort`
 /// - 제어: handoff 파일 → 사용자(진행 중인 writer 가 살아 있으면 넘기는 중), 잠금 소켓 + 살아 있는 잠금 pid → 에이전트, 아니면 쉼
 /// - 탭: abx 가 탭 목록을 볼 때마다 쓰는 `<stateDir>/<세션>.tabs.json`
+/// - 탭 단위로 넘긴 것: `<stateDir>/<세션>.handoff.<targetId>.json`
+/// - 추가 브라우저: `<stateDir>/<세션>.browsers.json`
 /// - 쉬는 중(꺼져 있을 때만): `abx rest` 가 남긴 `<stateDir>/<세션>.rest.json`(쉬게 한 때·다시 열 탭)
 public struct AbxStateReader {
     public init() {}
@@ -48,7 +50,28 @@ public struct AbxStateReader {
         let devices: [String: AbxStatus.Tab.Device]? = FileManager.default.fileExists(atPath: devicesFile.path)
             ? ((try? Data(contentsOf: devicesFile)).flatMap { Self.decodeDevices($0, fallback: tabs) } ?? [:]) : nil
         return AbxStatus(session: name, running: running, headless: (launch?["headed"] as? Bool).map { !$0 },
-                         cdpUrl: cdpUrl, control: control, handoff: handoff, tabs: tabs, resting: resting, devices: devices)
+                         cdpUrl: cdpUrl, control: control, handoff: handoff, tabs: tabs, resting: resting, devices: devices,
+                         handoffs: handoffs(session), browsers: browserEntries(session))
+    }
+
+    /// 탭마다의 handoff 파일(탭 번호가 아니라 targetId 순). 읽을 수 없거나 이름과 내용의 targetId 가 다른 파일은 뺀다
+    func handoffs(_ session: AbxSession) -> [AbxHandoff] {
+        let stateDir = URL(fileURLWithPath: session.stateDir)
+        let writerBusy = Self.writerBusy(stateDir.appendingPathComponent("\(session.name).writer").path)
+        return Self.files(in: session.stateDir, prefix: "\(session.name).handoff.", suffix: ".json").compactMap { target, url in
+            guard let data = try? Data(contentsOf: url), var handoff = try? JSONDecoder().decode(AbxHandoff.self, from: data),
+                  handoff.targetId == target else { return nil }
+            handoff.switching = handoff.state == .requested && (writerBusy || handoff.pid.map(Self.alive) == true)
+            return handoff
+        }
+    }
+
+    /// 폴더에서 `<prefix><가운데><suffix>` 인 파일들(가운데 이름 순)
+    static func files(in dir: String, prefix: String, suffix: String) -> [(middle: String, url: URL)] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [])
+            .filter { $0.count > prefix.count + suffix.count && $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }
+            .sorted()
+            .map { (String($0.dropFirst(prefix.count).dropLast(suffix.count)), URL(fileURLWithPath: dir).appendingPathComponent($0)) }
     }
 
     /// `{ "<target>": {id, landscape?, name, width, height, scale, kind} }`. 이름·크기가 없는 기록(홀더가 바꿔 쓰기 전의 예전 꼴)은
