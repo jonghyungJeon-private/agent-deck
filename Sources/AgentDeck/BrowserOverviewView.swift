@@ -295,6 +295,7 @@ final class BrowserCardView: NSView {
         pill.content = new.switching ? .init(BrowserIndicator.switching) : .init(new.state)
         toolTip = [new.name, new.browserName.map { "브라우저: \($0)" }, new.title, "눌러서 크게 보기"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         if new.state != .working { screen.hideCursor() }
+        refreshColors() // 테두리도 상태의 색이다
         refreshNote()
     }
 
