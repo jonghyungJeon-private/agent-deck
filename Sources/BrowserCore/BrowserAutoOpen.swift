@@ -338,6 +338,11 @@ extension BrowserAutoState {
         }
         guard runOpen, !userInteracted, !context.pinned, !BrowserAutoPolicy.needsUser(browsers) else {
             closeAt = nil
+            // 누르거나 고정한 화면은 두지만, 턴이 끝난 지 오래면 이 작업은 끝났다: 다음에 쓰는 것은 새 작업이다
+            guard runOpen, !runOver, let restingSince, !BrowserAutoPolicy.needsUser(browsers) else { return .init() }
+            let over = max(restingSince, lastUse ?? 0) + BrowserAutoPolicy.turnEndDelay
+            guard now >= over else { return .init(recheckAt: over) }
+            runOver = true
             return .init()
         }
         let at: Int64, unused: Int

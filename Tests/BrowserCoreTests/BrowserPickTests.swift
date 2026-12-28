@@ -33,7 +33,7 @@ final class BrowserPickTests: XCTestCase {
             let showing = popups.current ?? back ?? shown
             var layout = overview.update(browsers, choice: pick.choice, now: now, showing: showing)
             pick.reflect(layout.choice)
-            if pick.settle(holding: BrowserPick.holding(browsers, showing: showing)) {
+            if pick.settle(holding: BrowserPick.holding(browsers, showing: showing), layout: layout) {
                 layout = overview.update(browsers, choice: pick.choice, now: now, showing: showing)
                 pick.reflect(layout.choice)
             }
@@ -104,6 +104,18 @@ final class BrowserPickTests: XCTestCase {
         screen.pick.offer(Tab(targetId: "T1"))
         XCTAssertEqual(screen.update([browser([tab(1), tab(2, "R")])], now: now).focus?.targetId, "T1")
         screen.pick.runStarted(holding: false)
+        XCTAssertEqual(screen.pick.choice, .automatic)
+    }
+
+    /// 저절로 뜬 모두 보기는 다른 작업이 일하는 동안 결과 하나로 바뀌지 않는다. 모두 끝났으면 결과를 크게 보인다
+    func testAResultDoesNotReplaceAllTasksWhileOneWorks() {
+        var screen = Screen()
+        let both = [browser([tab(1), tab(2)])]
+        XCTAssertEqual(screen.update(both, now: now).mode, .grid)
+        screen.pick.offer(Tab(targetId: "R2"))
+        let layout = screen.update([browser([tab(1), tab(2, "R")], dones: result)], now: now)
+        XCTAssertEqual(layout.mode, .grid)
+        XCTAssertTrue(layout.cards.contains { $0.state == .result })
         XCTAssertEqual(screen.pick.choice, .automatic)
     }
 

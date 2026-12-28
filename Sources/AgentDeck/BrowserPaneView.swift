@@ -2302,6 +2302,8 @@ final class BrowserFeed {
     private var popups = BrowserPopups()
     /// 제어를 가져오는 중인 새 탭(그동안은 연 탭을 쥔 것으로 규칙에 알린다)
     private var taking: Set<BrowserOverview.TabRef> = []
+    /// 사람이 "제어 가져오기"를 눌러 abx 가 넘기는 중인 탭
+    private var requesting: Set<BrowserOverview.TabRef> = []
     /// 그렇게 함께 쥔 탭들(돌려줄 때 함께)
     private var takenTogether: Set<BrowserOverview.TabRef> = []
     /// 돌려주는 중인 탭(abx resume 을 보냄)
@@ -2534,7 +2536,14 @@ final class BrowserFeed {
         while let tab = showing, taking.contains(tab), let opener = popups.opener(of: tab) { showing = opener }
 
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let browsers = links.map(\.browser)
+        // 가져오기를 부르고 abx 가 그것을 적기까지도 이미 사람이 쥔 탭이다: 그 틈에 다른 작업이 화면을 바꾸지 않게
+        let browsers = links.map { link in
+            var browser = link.browser
+            for tab in requesting where tab.browser == browser.id && browser.status.handoff(of: tab.targetId) == nil {
+                browser.status.handoffs = (browser.status.handoffs ?? []) + [AbxHandoff(targetId: tab.targetId, by: .user, state: .requested)]
+            }
+            return browser
+        }
         func arrange() -> BrowserOverview.Layout {
             let layout = overview.update(browsers, choice: pick.choice, now: now, width: gridWidth,
                                          spacing: Double(BrowserOverviewView.spacing), onScreen: onScreen, showing: showing)
@@ -2542,7 +2551,7 @@ final class BrowserFeed {
             return layout
         }
         var layout = arrange()
-        if pick.settle(holding: BrowserPick.holding(browsers, showing: showing)) { layout = arrange() } // 에이전트가 남긴 결과
+        if pick.settle(holding: BrowserPick.holding(browsers, showing: showing), layout: layout) { layout = arrange() } // 에이전트가 남긴 결과
         self.layout = layout
 
         // 다른 알림보다 먼저: 격자인지 크게 보기인지 알아야 뒤의 카드·그림·상태를 제자리에 보인다
@@ -3132,7 +3141,10 @@ final class BrowserFeed {
     func takeControl(completion: @escaping () -> Void) {
         queue.async { [self] in
             guard let tab = shown?.tab, let link = link(tab.browser) else { DispatchQueue.main.async(execute: completion); return }
-            abx({ [AbxControl.take(tab.targetId, tabs: $0)] }, on: link.session, timeout: 330) {
+            requesting.insert(tab)
+            update()
+            abx({ [AbxControl.take(tab.targetId, tabs: $0)] }, on: link.session, timeout: 330) { [weak self] in
+                self?.queue.async { self?.requesting.remove(tab) } // 이어서 상태를 다시 읽은 뒤에
                 DispatchQueue.main.async(execute: completion)
             }
         }

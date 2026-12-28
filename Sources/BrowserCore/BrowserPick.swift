@@ -46,10 +46,12 @@ public struct BrowserPick: Equatable, Sendable {
         by = .app
     }
 
-    /// 결과 탭을 보일지 정한다(사라진 고름을 `reflect` 로 거둔 뒤에). 고름이 바뀌었으면 true
-    public mutating func settle(holding: Bool) -> Bool {
+    /// 결과 탭을 보일지 정한다(사라진 고름을 `reflect` 로 거둔 뒤에). 고름이 바뀌었으면 true.
+    /// 고른 것 없이 모두 보는 중이고 아직 일하는 작업이 있으면(`layout`) 그대로 둔다: 결과도 그 안에 보인다
+    public mutating func settle(holding: Bool, layout: BrowserOverview.Layout? = nil) -> Bool {
         guard let tab = result else { return false }
         result = nil
+        if choice == .automatic, let layout, layout.mode == .grid, layout.cards.contains(where: { $0.state == .working }) { return false }
         guard by == .app, !holding, choice != .tab(tab) else { return false }
         choice = .tab(tab)
         return true
