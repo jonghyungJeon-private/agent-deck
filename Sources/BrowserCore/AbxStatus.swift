@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// abx 세션 하나를 가리키는 값. 에이전트 셸에 넣는 `ABX_*` 환경 변수와 같다.
+/// abx 세션(브라우저) 하나를 가리키는 값. 상태 파일은 `name` 으로 읽고, 명령은 `environment` 로 부른다.
 public struct AbxSession: Codable, Equatable, Sendable {
     /// `ABX_SESSION`
     public var name: String
@@ -12,15 +12,36 @@ public struct AbxSession: Codable, Equatable, Sendable {
     /// `ABX_PROFILE_DIR`
     public var profileDir: String
 
-    public init(name: String, socketDir: String, stateDir: String, profileDir: String) {
+    /// 추가 브라우저면 그 id 와 기본 브라우저의 이름·프로필(기본 브라우저는 nil)
+    public var extra: Extra?
+
+    public struct Extra: Codable, Equatable, Sendable {
+        public var id: String
+        public var baseName: String
+        public var baseProfileDir: String
+
+        public init(id: String, baseName: String, baseProfileDir: String) {
+            self.id = id
+            self.baseName = baseName
+            self.baseProfileDir = baseProfileDir
+        }
+    }
+
+    public init(name: String, socketDir: String, stateDir: String, profileDir: String, extra: Extra? = nil) {
+        self.extra = extra
         self.name = name
         self.socketDir = socketDir
         self.stateDir = stateDir
         self.profileDir = profileDir
     }
 
+    /// 이 브라우저에 abx 를 부를 때의 환경. 추가 브라우저는 기본 브라우저의 환경에 `ABX_USE_BROWSER` 를 더한다
+    /// (추가 브라우저의 세션 이름을 `ABX_SESSION` 으로 주면 abx 가 거절한다).
     public var environment: [String: String] {
-        ["ABX_SESSION": name, "ABX_SOCKET_DIR": socketDir, "ABX_PROFILE_DIR": profileDir, "ABX_STATE_DIR": stateDir]
+        var env = ["ABX_SESSION": extra?.baseName ?? name, "ABX_SOCKET_DIR": socketDir,
+                   "ABX_PROFILE_DIR": extra?.baseProfileDir ?? profileDir, "ABX_STATE_DIR": stateDir]
+        env["ABX_USE_BROWSER"] = extra?.id
+        return env
     }
 }
 
@@ -164,9 +185,7 @@ public struct AbxRunner {
         let process = Process()
         process.executableURL = executable
         process.arguments = leadingArguments + arguments
-        var env = ProcessInfo.processInfo.environment
-        for (k, v) in (session?.environment ?? [:]).merging(extraEnvironment, uniquingKeysWith: { $1 }) { env[k] = v }
-        process.environment = env
+        process.environment = Self.environment(inherited: ProcessInfo.processInfo.environment, session: session, extra: extraEnvironment)
         let out = Pipe()
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
@@ -190,6 +209,14 @@ public struct AbxRunner {
             throw RunError.timeout
         }
         return (process.terminationStatus, box.data)
+    }
+
+    /// abx 프로세스의 환경: 물려받은 것 위에 그 브라우저의 것, 그 위에 따로 준 것
+    static func environment(inherited: [String: String], session: AbxSession?, extra: [String: String]) -> [String: String] {
+        var env = inherited
+        if session != nil { env["ABX_USE_BROWSER"] = nil }
+        for (key, value) in (session?.environment ?? [:]).merging(extra, uniquingKeysWith: { $1 }) { env[key] = value }
+        return env
     }
 
     private final class OutputBox: @unchecked Sendable { var data = Data() }

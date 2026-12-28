@@ -73,7 +73,8 @@ extension AbxStateReader {
         browserEntries(session).map {
             AbxExtraBrowser(id: $0.id, name: $0.name.isEmpty ? $0.id : $0.name, logins: $0.logins,
                             session: AbxSession(name: $0.session, socketDir: session.socketDir, stateDir: session.stateDir,
-                                                profileDir: $0.profileDir))
+                                                profileDir: $0.profileDir,
+                                                extra: .init(id: $0.id, baseName: session.name, baseProfileDir: session.profileDir)))
         }
     }
 }
