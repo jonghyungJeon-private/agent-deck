@@ -201,9 +201,9 @@ final class BrowserOverviewTests: XCTestCase {
         layout = overview.update([browser([tab(1), tab(2, usedAgo: 90_000)], handoffs: [handoff("T2")], pages: ["T1"])], now: now)
         XCTAssertEqual(tasks(layout), ["s1"])
         XCTAssertEqual(BrowserAutoPolicy.phase(of: browser([tab(1)], control: .idle, handoffs: gone).status), .finished)
-        XCTAssertFalse(BrowserAutoPolicy.stillActive([browser([], control: .idle, handoffs: gone)], since: now, now: now))
-        XCTAssertFalse(BrowserAutoPolicy.stillActive([browser([tab(0, usedAgo: 90_000)], control: .idle, handoffs: [handoff("T0")], pages: [])],
-                                                     since: now, now: now))
+        XCTAssertFalse(BrowserAutoPolicy.stillActive([browser([], control: .idle, handoffs: gone)], now: now))
+        XCTAssertFalse(BrowserAutoPolicy.stillActive([browser([tab(0, usedAgo: 90_000)], control: .idle, handoffs: [handoff("T0")],
+                                                              dones: ["main": AbxDone(at: now)], pages: [])], now: now))
     }
 
     /// 연 탭 목록(`pages`)을 알면 tabs.json 보다 그것이 먼저다
@@ -341,7 +341,7 @@ final class BrowserOverviewTests: XCTestCase {
             var overview = BrowserOverview()
             let used = browser([tab(1, usedAgo: -Int64(after))], dones: dones)
             XCTAssertEqual(overview.update([used], now: now + 3_000).cards.map(\.state), [state], "\(after)")
-            XCTAssertEqual(BrowserAutoPolicy.stillActive([used], since: 0, now: now + 3_000), state == .working, "\(after)")
+            XCTAssertEqual(BrowserAutoPolicy.stillActive([used], now: now + 3_000), state == .working, "\(after)")
         }
     }
 
@@ -401,9 +401,9 @@ final class BrowserOverviewTests: XCTestCase {
         XCTAssertFalse(closes(after: s1, [], main: [tab(0, usedAgo: -10_000)]))
         // 작업 공간은 언제 썼든 done 이 없으면 남은 작업
         XCTAssertFalse(closes(after: s1, [browser([tab(2, usedAgo: 60_000)], id: "b2", control: .idle)]))
-        // done 을 남겼으면 끝난 것, 이번 실행 전에 쓰다 만 것은 남은 작업이 아니다
+        // done 을 남겼으면 끝난 것. 남기지 않은 main 은 이번 실행 전에 쓰다 만 것이라도 남은 작업이다(오래된 것은 턴이 끝난 뒤 정리한다)
         XCTAssertTrue(closes(after: s1, [browser([tab(0, usedAgo: -10_000)], id: "b2", control: .idle, dones: ["main": AbxDone(at: now + 10_000)])]))
-        XCTAssertTrue(closes(after: s1, [browser([tab(0, usedAgo: 60_000)], id: "b2", control: .idle)]))
+        XCTAssertFalse(closes(after: s1, [browser([tab(0, usedAgo: 60_000)], id: "b2", control: .idle)]))
     }
 
     func testAHandedOverTabKeepsTheWindow() {

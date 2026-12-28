@@ -70,10 +70,12 @@ public struct BrowserAutoState: Equatable, Sendable {
     public var autoOpened = false
     /// 이번 작업 중에 사람이 창 안을 눌렀거나 제어를 가져왔다
     public var userInteracted = false
-    /// 이번 작업 중에 사람이 창을 닫았다 — 같은 작업에서는 다시 열지 않는다
+    /// 이번 작업 중에 사람이 창을 닫았다 — 같은 작업에서는 다시 열지 않는다(다음 작업이 시작되면 거둔다)
     public var dismissedThisRun = false
     /// 이번 작업이 시작됐고 아직 "끝나면 끄기"로 정리하지 않았다
     public var runOpen = false
+    /// 이번 작업이 끝났다(모두 done 이거나 브라우저가 꺼졌다) — 다음에 일하면 새 작업이다. 잠금이 풀린 것(30초 쉼)은 끝이 아니다
+    public var runOver = false
     /// 끝나서 끈 때(ms). 새 작업이 시작되면 nil
     public var endedAt: Int64?
     /// 이때(ms) 화면을 닫기로 했다. 그 전에 새 작업이 시작되면 거둔다
@@ -132,11 +134,14 @@ public enum BrowserAutoPolicy {
         public var pinned: Bool
         /// 세션의 턴이 끝나 쉰다(완료·쉬는 중 — 입력 대기·오케스트레이션·백그라운드 일은 아님)
         public var sessionResting: Bool
+        /// 설정 "에이전트가 브라우저를 쓰면 작은 창 자동으로 열기"(저절로 닫은 화면도 이것이 켜져 있을 때만 다시 연다)
+        public var setting: Bool
 
-        public init(open: Bool, pinned: Bool, sessionResting: Bool) {
+        public init(open: Bool, pinned: Bool, sessionResting: Bool, setting: Bool = true) {
             self.open = open
             self.pinned = pinned
             self.sessionResting = sessionResting
+            self.setting = setting
         }
     }
 
@@ -195,17 +200,36 @@ public enum BrowserAutoPolicy {
         return phases.contains(.other) ? .other : .finished
     }
 
-    /// 아직 끝나지 않은 작업이 있는가(모든 브라우저): 넘긴 탭(에이전트가 넘겼거나 사람이 쥠), 일하는 중인 작업,
-    /// done 을 남기지 않은 작업 공간, 이번 실행(`since` 뒤)에 쓰고 done 을 남기지 않은 main(쉰 지 오래여도)
-    public static func stillActive(_ browsers: [BrowserOverview.Browser], since: Int64, now: Int64) -> Bool {
-        browsers.contains { browser in
-            guard browser.status.running else { return false }
-            if !browser.liveHandoffs.isEmpty { return true }
-            return browser.status.tasks(at: now).contains { task in
-                if covered(task, in: browser) { return false }
-                return task.working || task.key != AbxTask.mainKey || (task.usedAt ?? 0) >= Double(since)
-            }
+    /// 아직 끝나지 않은 작업이 있는가(모든 브라우저): 넘긴 탭(에이전트가 넘겼거나 사람이 쥠), done 을 남기지 않은 작업(main 포함).
+    /// 쉰 지 오래여도 남은 작업이다 — 입력하던 폼이 있을 수 있다. 정말 끝난 것은 턴이 끝난 뒤 정리한다
+    public static func stillActive(_ browsers: [BrowserOverview.Browser], now: Int64) -> Bool {
+        browsers.contains { $0.status.running && (!$0.liveHandoffs.isEmpty || hasOpenTask($0, now: now)) }
+    }
+
+    /// done 을 남기지 않은 작업이 있다
+    private static func hasOpenTask(_ browser: BrowserOverview.Browser, now: Int64) -> Bool {
+        browser.status.tasks(at: now).contains { !covered($0, in: browser) }
+    }
+
+    /// 에이전트의 일은 모두 done 이다(사람이 쥔 탭만 남은 것까지) — 다음에 일하면 새 작업이다
+    static func workDone(_ browsers: [BrowserOverview.Browser], since: Int64, now: Int64) -> Bool {
+        hasDone(browsers, since: since) && !othersRemain(browsers, since: since) && !browsers.contains { browser in
+            browser.status.running && (browser.liveHandoffs.contains { $0.by == .agent } || hasOpenTask(browser, now: now))
         }
+    }
+
+    /// done 을 남기지 않은 작업이 지금 일하는 중이다
+    static func working(_ browsers: [BrowserOverview.Browser], now: Int64) -> Bool {
+        browsers.contains { browser in browser.status.tasks(at: now).contains { $0.working && !covered($0, in: browser) } }
+    }
+
+    /// 에이전트가 어느 브라우저의 입력을 쥐고 있다(잠금)
+    static func locked(_ browsers: [BrowserOverview.Browser]) -> Bool {
+        browsers.contains { $0.status.running && $0.status.control == .agent }
+    }
+
+    private static func hasDone(_ browsers: [BrowserOverview.Browser], since: Int64) -> Bool {
+        browsers.contains { $0.dones.values.contains { $0.at >= since } }
     }
 
     /// 그 작업이 done 을 남겼고 그 뒤로 쓰지 않았다
@@ -224,8 +248,7 @@ public enum BrowserAutoPolicy {
 
     /// 이번 실행의 모든 작업이 done 이다
     static func allDone(_ browsers: [BrowserOverview.Browser], since: Int64, now: Int64) -> Bool {
-        browsers.contains { $0.dones.values.contains { $0.at >= since } }
-            && !othersRemain(browsers, since: since) && !stillActive(browsers, since: since, now: now)
+        hasDone(browsers, since: since) && !othersRemain(browsers, since: since) && !stillActive(browsers, now: now)
     }
 
     /// "끝나서 껐습니다": 켜진 브라우저가 없고, 끝나서 정리했거나 작업이 done 을 남겼다
@@ -268,14 +291,13 @@ extension BrowserAutoState {
         case .working:
             guard !agentActive else { return .keep }
             agentActive = true
-            let reopen = startRun(now)
-            guard !baseline, !context.panelOpen, !dismissedThisRun, reopen || (context.setting && context.floatPresentation) else { return .keep }
+            // 잠금은 30초 쉬면 풀린다: 정리했거나 모두 done 이 아니면 하던 작업이 이어지는 것이다
+            let reopen = !runOpen || runOver ? startRun(now) : false
+            guard !baseline, context.setting, !context.panelOpen, !dismissedThisRun, reopen || context.floatPresentation else { return .keep }
             autoOpened = true
             return .open
         case .finished:
-            guard agentActive else { return .keep }
             agentActive = false
-            dismissedThisRun = false // 작업이 끝났다: 다음 작업에서는 다시 열 수 있다
             return .keep
         case .other:
             return .keep
@@ -288,7 +310,9 @@ extension BrowserAutoState {
         runStartedAt = now - BrowserAutoPolicy.startSlop
         badgeUntil = nil // 새 작업이 시작되면 지난 결과 알림은 거둔다
         userInteracted = false
+        dismissedThisRun = false
         runOpen = true
+        runOver = false
         endedAt = nil
         closeAt = nil
         restingSince = nil
@@ -296,16 +320,21 @@ extension BrowserAutoState {
     }
 
     /// 끝나면 끄기: 상태를 읽을 때마다(`done`·`observe` 다음에), 세션 상태가 바뀔 때, `recheckAt` 에 부른다.
-    /// ① 모든 브라우저의 모든 작업이 done → 5초 뒤 닫는다 ② done 없이 턴이 끝남 → 60초 동안 쓰지 않으면 끄고 닫는다.
+    /// ① 모든 브라우저의 모든 작업이 done → 5초 뒤 닫는다 ② done 없이 턴이 끝남 → 60초 동안 쓰지 않고 입력도 쥐지 않으면 끄고 닫는다.
     /// 확인이 필요한 것이 남았거나, 사용자가 이번 작업 중 화면을 눌렀거나 탭을 고정했으면 그대로 둔다. 작업 하나에 한 번만 한다.
     public mutating func ending(_ browsers: [BrowserOverview.Browser], now: Int64,
                                 context: BrowserAutoPolicy.EndContext) -> BrowserAutoPolicy.EndDecision {
-        restingSince = context.sessionResting ? restingSince ?? now : nil
+        restingSince = context.sessionResting && !BrowserAutoPolicy.locked(browsers) ? restingSince ?? now : nil
         let running = browsers.contains(where: \.status.running)
         let lastUse = browsers.filter(\.status.running).flatMap(\.status.tabs).compactMap(\.usedAt).max().map { Int64($0) }
         if let endedAt, let lastUse, lastUse > endedAt {
             // 끄려는 순간 다시 썼다(abx 가 끄지 않는다): 잠금이 이어져 시작이 따로 보이지 않는다
-            return .init(open: startRun(lastUse) && !context.open)
+            return .init(open: startRun(lastUse) && !context.open && context.setting)
+        }
+        if runOpen, runOver, BrowserAutoPolicy.working(browsers, now: now) {
+            _ = startRun(now) // 모두 done 이었는데 잠금이 풀리기 전에 다음 작업이 이어졌다
+        } else if !running || BrowserAutoPolicy.workDone(browsers, since: runStartedAt, now: now) {
+            runOver = true
         }
         guard runOpen, !userInteracted, !context.pinned, !BrowserAutoPolicy.needsUser(browsers) else {
             closeAt = nil
@@ -341,12 +370,12 @@ extension BrowserAutoState {
         badgeUntil = nil
     }
 
-    /// 사람이 작은 창을 닫았다. 작업이 도는 중이면 같은 작업에서는 다시 열지 않는다.
+    /// 사람이 작은 창을 닫았다. 작업이 끝나지 않았으면(에이전트가 생각하는 중이어도) 같은 작업에서는 다시 열지 않는다.
     public mutating func userClosed() {
         autoOpened = false
         autoClosed = false
         badgeUntil = nil
-        if agentActive { dismissedThisRun = true }
+        if runOpen, !runOver { dismissedThisRun = true }
     }
 
     /// 사람이 창 안을 눌렀거나 제어를 가져왔다(보기만 한 것은 아님)
@@ -381,7 +410,11 @@ extension BrowserAutoState {
             source = result.task.browser
         }
         combined.at = max(latest.at, (lastDoneAt ?? 0) + 1) // 작업마다 걸렀으므로 늦게 읽힌 것도 처리한다
-        return done(combined, browser: source, now: now, context: context)
+        let dismissed = dismissedThisRun
+        let decision = done(combined, browser: source, now: now, context: context)
+        // 여러 작업 중 하나만 끝났으면 이번 작업은 이어진다: 닫음 기록도 남긴다
+        if dismissed, !BrowserAutoPolicy.workDone(browsers, since: runStartedAt, now: now) { dismissedThisRun = true }
+        return decision
     }
 
     /// done.json 을 받았다(`browser`: 추가 브라우저의 것이면 그 id). 지난 작업의 것(`at` 이 작업 시작보다 오래됨)이거나
@@ -392,6 +425,7 @@ extension BrowserAutoState {
         guard done.at >= runStartedAt, done.at > (lastDoneAt ?? 0) else { return ignored }
         lastDoneAt = done.at
         dismissedThisRun = false // 신호가 왔다: 이번 작업의 닫음 기록은 거둔다
+        if !runOpen { runOver = false }
         runOpen = true // 너무 짧아 시작을 보지 못한 작업도 끝나면 끈다
         endedAt = nil
 

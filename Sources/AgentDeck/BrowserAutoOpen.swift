@@ -85,8 +85,11 @@ final class BrowserAutoController {
             return browser
         }
         let now = clock()
-        let decision = state.ending(browsers, now: now, context: .init(open: panelOpen(id), pinned: pinned(id), sessionResting: sessionResting(id)))
+        let decision = state.ending(browsers, now: now, context: .init(open: panelOpen(id), pinned: pinned(id), sessionResting: sessionResting(id),
+                                                                       setting: setting()))
+        let started = states[id]?.runStartedAt != state.runStartedAt
         states[id] = state
+        if started { runStarted(id) }
         if decision.close { act(id, open: false) }
         if decision.open { act(id, open: true) }
         if let seconds = decision.rest { rest(id, seconds) }
@@ -210,7 +213,7 @@ final class BrowserAutoController {
             lines.append("browser-autostate \(id.prefix(4)) autoOpened=\(state.autoOpened) dismissed=\(state.dismissedThisRun) "
                 + "lastDoneAt=\(state.lastDoneAt.map(String.init) ?? "-") badge=\(state.badge(at: clock())) "
                 + "interacted=\(state.userInteracted) agentActive=\(state.agentActive) runStartedAt=\(state.runStartedAt) "
-                + "open=\(panelOpen(id)) float=\(floatPresentation(id)) runOpen=\(state.runOpen) endedAt=\(state.endedAt.map(String.init) ?? "-") "
+                + "open=\(panelOpen(id)) float=\(floatPresentation(id)) runOpen=\(state.runOpen) runOver=\(state.runOver) endedAt=\(state.endedAt.map(String.init) ?? "-") "
                 + "closeAt=\(state.closeAt.map(String.init) ?? "-") autoClosed=\(state.autoClosed) pinned=\(pinned(id)) resting=\(sessionResting(id))")
         }
         return lines.joined(separator: "\n")
