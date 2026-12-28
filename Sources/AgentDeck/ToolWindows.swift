@@ -792,7 +792,7 @@ final class ToolWindowsController: NSObject {
         auto.floatPresentation = { [weak self] id in self?.model.browserWindows.display(id).placement == .dock }
         auto.panelOpen = { [weak self] id in self?.layout.browserFloat.isOpen(session: BrowserBinding.sessionName(pane: id)) ?? false }
         auto.setPanel = { [weak self] id, open in self?.autoSetBrowserFloat(pane: id, open: open) }
-        auto.showTab = { [weak self] id, tab in self?.model.browserWindows.pane(id).showTab(tab) }
+        auto.showTab = { [weak self] id, tab in self?.model.browserWindows.pane(id).choose(.tab(tab)) }
         auto.onBadgeChanged = { [weak self] in self?.refreshBrowserButton() }
         model.browserWindows.onPaneInteraction = { [weak self] id in self?.model.browserAuto.userInteracted(id) }
     }
@@ -876,7 +876,7 @@ final class ToolWindowsController: NSObject {
 
     private func refreshBrowserButton() {
         let owner = model.browserWindows.dock.owner
-        browserButton.indicator = owner.flatMap { model.browserStates[$0] }.flatMap(BrowserIndicator.init)
+        browserButton.indicator = owner.flatMap { model.browserIndicator($0) }
         #if DEBUG
         if let debugPill {
             browserButton.indicator = debugPill.indicator

@@ -4,9 +4,9 @@ import Foundation
 /// 에이전트가 브라우저를 쓰기 시작하면 세션 창 안 작은 창을 자동으로 열고, 결과 없이 끝내면 자동으로 닫는다.
 /// 결정은 모두 순수 로직(`BrowserCore/BrowserAutoOpen` — `BrowserAutoState`)이 하고, 이 클래스는 신호를 모아 알려 주고
 /// 돌려받은 결정을 화면(ToolWindowsController 가 단 클로저)에 옮긴다. 세션(화면 ID)마다 상태가 따로이고 메모리에만 둔다.
-/// - 시작 신호: 상태 파일에서 읽은 제어가 agent(잠금 소켓 + 살아 있는 잠금 pid) — `BrowserStatusStore` 가 abx 폴더 쓰기 이벤트
-///   (0.15초 모음) 또는 2초 주기로 읽어 `statusChanged` 로 알린다
-/// - 끝 신호: `<세션>.done.json`(`doneChanged`) — 상태 읽기와 같은 길
+/// - 신호: `BrowserStatusStore` 가 abx 폴더 쓰기 이벤트(0.15초 모음) 또는 2초 주기로 모든 브라우저(기본 + 추가)를 읽어 `browsersChanged` 로 알린다
+/// - 시작: 어느 브라우저든 제어가 agent(잠금 소켓 + 살아 있는 잠금 pid)
+/// - 끝: 작업마다의 `<세션>.done.<작업 key>.json`
 final class BrowserAutoController {
     // MARK: 화면이 다는 것(메인 스레드)
 
@@ -20,8 +20,8 @@ final class BrowserAutoController {
     var discovered: () -> Bool = { true }
     /// 그 세션의 작은 창을 자동으로 열거나 닫는다(키보드를 가져가지 않고, 보이는 세션이면 부드럽게)
     var setPanel: (String, Bool) -> Void = { _, _ in }
-    /// 그 세션의 작은 창에서 탭(targetId)을 보인다
-    var showTab: (String, String) -> Void = { _, _ in }
+    /// 그 세션의 작은 창에서 탭(어느 브라우저의 것인지까지)을 보인다
+    var showTab: (String, BrowserOverview.TabRef) -> Void = { _, _ in }
     /// 🌐 알약("결과 있음")이 바뀜
     var onBadgeChanged: (() -> Void)?
 
@@ -47,11 +47,17 @@ final class BrowserAutoController {
 
     // MARK: 신호
 
-    /// 브라우저 상태가 바뀜(화면 ID → 상태, 떠 있는 브라우저가 있는 화면만): 에이전트 작업의 시작·끝
-    func statusChanged(_ statuses: [String: AbxStatus]) {
+    /// 브라우저들이 바뀜(화면 ID → 모든 브라우저). done 을 먼저 본다: 끝난 작업의 done 과 다음 작업의 시작이 함께 읽히면 지난 결과부터 처리한다
+    func browsersChanged(_ panes: [String: [BrowserOverview.Browser]]) {
+        doneChanged(panes)
+        statusChanged(panes)
+    }
+
+    /// 에이전트 작업의 시작·끝(모든 브라우저를 합쳐)
+    private func statusChanged(_ panes: [String: [BrowserOverview.Browser]]) {
         let now = clock()
-        for id in Set(statuses.keys).union(states.keys) {
-            let phase = BrowserAutoPolicy.phase(of: statuses[id])
+        for id in Set(panes.keys).union(states.keys) {
+            let phase = BrowserAutoPolicy.phase(ofAll: (panes[id] ?? []).map(\.status))
             if states[id] == nil, phase != .working { continue } // 한 번도 일하지 않은 세션은 기록하지 않는다
             var state = states[id] ?? BrowserAutoState(launchedAt: launchedAt)
             let panel = state.observe(phase, now: now, context: context(id), baseline: !primed)
@@ -67,13 +73,13 @@ final class BrowserAutoController {
         onBadgeChanged?()
     }
 
-    /// done.json 이 바뀜(화면 ID → 내용, 파일이 있는 화면만)
-    func doneChanged(_ dones: [String: AbxDone]) {
+    /// 새로 끝난 작업이 있는지(done 파일)
+    private func doneChanged(_ panes: [String: [BrowserOverview.Browser]]) {
         let now = clock()
         var changed = false
-        for (id, done) in dones {
+        for (id, browsers) in panes where browsers.contains(where: { !$0.dones.isEmpty }) {
             var state = states[id] ?? BrowserAutoState(launchedAt: launchedAt)
-            let decision = state.done(done, now: now, context: context(id))
+            let decision = state.done(browsers: browsers, now: now, context: context(id))
             guard decision.handled else { continue }
             states[id] = state
             switch decision.panel {
@@ -83,7 +89,7 @@ final class BrowserAutoController {
             case .close: act(id, open: false)
             case .keep: break
             }
-            if let tab = decision.showTab { showTab(id, tab) }
+            if let tab = decision.show { showTab(id, tab) }
             if decision.badge { scheduleBadgeExpiry(id) }
             changed = true
         }

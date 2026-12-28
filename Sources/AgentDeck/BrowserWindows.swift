@@ -16,19 +16,45 @@ enum BrowserIndicator: Equatable {
     /// 넘기기를 요청했고 에이전트 동작이 끝나길 기다리는 중
     case switching
 
-    /// 이 앱이 "제어 가져오기"로 abx handoff 할 때 쓰는 말 — 에이전트가 넘긴 것과 구분한다
-    static let takeMessage = "사용자가 브라우저를 직접 조작하는 중 — 끝나면 abx resume"
-
     /// 떠 있는 브라우저만(꺼진 브라우저는 nil). 넘김은 브라우저가 꺼져 있어도 남아 있으면 보인다.
     init?(_ status: AbxStatus) {
         switch status.control {
         case .user:
             let message = status.handoff ?? ""
-            self = message == Self.takeMessage ? .user : .waiting(message)
+            self = message == AbxHandoff.takeMessage ? .user : .waiting(message)
         case .switching: self = .switching
         case .agent where status.running: self = .agent
         case .idle where status.running: self = .idle
         default: return nil
+        }
+    }
+
+    /// 탭 하나를 넘긴 것
+    init(_ handoff: AbxHandoff) {
+        self = handoff.switching ? .switching : handoff.by == .user ? .user : .waiting(handoff.message)
+    }
+
+    /// 보는 탭의 것: 그 탭을 넘겼으면 그 넘김, 아니면 브라우저 전체의 것
+    init?(_ status: AbxStatus, tab: String?) {
+        if let handoff = tab.flatMap({ status.handoff(of: $0) }) { self.init(handoff) } else { self.init(status) }
+    }
+
+    /// 화면 하나의 모든 브라우저·모든 넘김을 합친 것: 가장 급한 하나(내 조작 필요가 먼저)
+    init?(_ browsers: [BrowserOverview.Browser]) {
+        let all = browsers.flatMap { browser in
+            browser.openHandoffs.map { BrowserIndicator($0) } + [BrowserIndicator(browser.status)].compactMap { $0 }
+        }
+        guard let first = all.min(by: { $0.urgency < $1.urgency }) else { return nil }
+        self = first
+    }
+
+    private var urgency: Int {
+        switch self {
+        case .waiting: return 0
+        case .user: return 1
+        case .switching: return 2
+        case .agent: return 3
+        case .idle: return 4
         }
     }
 
@@ -56,14 +82,67 @@ enum BrowserIndicator: Equatable {
     var needsAttention: Bool { if case .waiting = self { return true } else { return false } }
 }
 
+/// 에이전트가 사용자에게 넘긴 것 하나(알림이 어느 작업·브라우저인지 말하고, 누르면 그 작업을 크게 연다)
+struct BrowserRequest: Equatable {
+    /// 추가 브라우저 id(기본 브라우저는 nil)
+    var browser: String?
+    var browserName: String?
+    /// 작업 key(작업에 속하지 않으면 nil)와 이름
+    var task: String?
+    var taskName: String
+    var targetId: String?
+    var message: String
+
+    /// 크게 볼 것: 작업, 작업이 없으면 그 탭
+    var choice: BrowserOverview.Choice? {
+        if let task { return .task(.init(browser: browser, task: task)) }
+        return targetId.map { .tab(.init(browser: browser, targetId: $0)) }
+    }
+
+    /// "로그인 시험 (구매자)" — 작업 이름과, 추가 브라우저면 그 이름
+    var place: String { browserName.map { "\(taskName) (\($0))" } ?? taskName }
+
+    /// 알림 묶음 이름(`Notifier` 의 paneId): `browser:<화면>|<브라우저>|<작업>|<탭>`
+    func notificationId(pane: String) -> String {
+        ["browser:" + pane, browser ?? "", task ?? "", targetId ?? ""].joined(separator: "|")
+    }
+
+    /// 알림 묶음 이름 → 화면과 크게 볼 것
+    static func parse(notificationId: String) -> (pane: String, choice: BrowserOverview.Choice?)? {
+        guard notificationId.hasPrefix("browser:") else { return nil }
+        let parts = notificationId.dropFirst("browser:".count).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard let pane = parts.first, parts.count == 4 else { return parts.first.map { ($0, nil) } }
+        func value(_ i: Int) -> String? { parts[i].isEmpty ? nil : parts[i] }
+        return (pane, BrowserRequest(browser: value(1), task: value(2), taskName: "", targetId: value(3), message: "").choice)
+    }
+
+    /// 지금 사용자를 기다리는 넘김들(넘기는 중인 것과 사용자가 가져온 것은 빼고)
+    static func all(_ browsers: [BrowserOverview.Browser], now: Int64) -> [BrowserRequest] {
+        browsers.flatMap { browser -> [BrowserRequest] in
+            let status = browser.status
+            let tasks = status.tasks(at: now)
+            func request(_ key: String?, _ target: String?, _ message: String) -> BrowserRequest {
+                let name = tasks.first { $0.key == key }?.name ?? (key == AbxTask.mainKey ? "메인" : key.map { "작업 \($0)" } ?? "내 탭")
+                return BrowserRequest(browser: browser.id, browserName: browser.id.map { browser.name ?? $0 }, task: key,
+                                      taskName: name, targetId: target, message: message)
+            }
+            var out = browser.openHandoffs.filter { $0.by == .agent && !$0.switching }.map { handoff in
+                request(status.tabs.first { $0.targetId == handoff.targetId }?.taskKey ?? handoff.space, handoff.targetId, handoff.message)
+            }
+            if case .waiting(let message)? = BrowserIndicator(status) { // 예전 방식: 브라우저 전체를 넘김
+                out.append(request(status.activeTab?.taskKey, status.activeTab?.targetId, message))
+            }
+            return out
+        }
+    }
+}
+
 /// 모든 화면의 브라우저 상태를 abx 상태 파일로 읽는다(스트림 없이, 프로세스 없이 — AbxStateReader).
-/// abx 폴더(소켓·상태, 모든 세션이 함께 씀)가 바뀌면 곧바로, 그 밖에는 몇 초마다 다시 읽는다.
+/// 화면마다 기본 브라우저와 추가 브라우저(`browsers.json`) 모두의 상태와 작업별 done 을 함께 읽는다.
+/// abx 폴더(소켓·상태, 모든 세션이 함께 씀)가 바뀌면 곧바로(0.15초 모아), 그 밖에는 몇 초마다 다시 읽는다.
 final class BrowserStatusStore {
-    /// 메인 스레드에서 부른다: 브라우저가 있는 화면만(화면 ID → 상태)
-    var onChange: (([String: AbxStatus]) -> Void)?
-    /// 메인 스레드에서 부른다: `abx done` 이 남긴 `<세션>.done.json` 이 있는 화면만(화면 ID → 내용). 바뀔 때만(파일이 없다 생기거나 내용이 바뀌거나 지워질 때).
-    /// 상태와 같은 감시(abx 폴더 쓰기 이벤트 → 0.15초 모아 읽기, 그 밖에는 2초마다)로 읽는다.
-    var onDone: (([String: AbxDone]) -> Void)?
+    /// 메인 스레드에서 부른다: 브라우저가 떠 있거나 done 이 남은 화면만(화면 ID → 기본 브라우저 먼저, 그다음 추가 브라우저). 바뀔 때만.
+    var onChange: (([String: [BrowserOverview.Browser]]) -> Void)?
     /// 읽을 화면들(메인 스레드에서 묻는다)
     var panes: () -> [String] = { [] }
 
@@ -72,8 +151,7 @@ final class BrowserStatusStore {
     private var watchers: [DispatchSourceFileSystemObject] = []
     private var timer: DispatchSourceTimer?
     private var pending = false
-    private var last: [String: AbxStatus] = [:]
-    private var lastDone: [String: AbxDone] = [:]
+    private var last: [String: [BrowserOverview.Browser]] = [:]
     /// 첫 결과는 비어 있어도 알린다(앱을 켠 첫 상태로 기억하게 — 그 뒤 처음 보는 넘김은 새 요청으로 알린다)
     private var published = false
     /// 마지막으로 내보낸 결과가 화면이 있을 때 읽은 것인지(메인 스레드)
@@ -136,19 +214,10 @@ final class BrowserStatusStore {
     private func refresh() {
         watch()
         let ids = DispatchQueue.main.sync { panes() }
-        var next: [String: AbxStatus] = [:]
-        var nextDone: [String: AbxDone] = [:]
+        var next: [String: [BrowserOverview.Browser]] = [:]
         for id in ids {
-            let env = BrowserBinding.environment(pane: id, browser: nil)
-            let session = AbxSession(name: env["ABX_SESSION"]!, socketDir: env["ABX_SOCKET_DIR"]!,
-                                     stateDir: env["ABX_STATE_DIR"]!, profileDir: env["ABX_PROFILE_DIR"]!)
-            let status = reader.status(session)
-            if BrowserIndicator(status) != nil { next[id] = status }
-            if let done = reader.done(session) { nextDone[id] = done }
-        }
-        if nextDone != lastDone {
-            lastDone = nextDone
-            DispatchQueue.main.async { [weak self] in self?.onDone?(nextDone) }
+            let browsers = reader.overview(.pane(id))
+            if BrowserIndicator(browsers) != nil || browsers.contains(where: { !$0.dones.isEmpty }) { next[id] = browsers }
         }
         guard next != last || !published else { return }
         last = next
@@ -160,6 +229,27 @@ final class BrowserStatusStore {
             self?.onChange?(next)
         }
     }
+}
+
+extension AbxSession {
+    /// 화면(에이전트 세션)의 기본 브라우저
+    static func pane(_ id: String) -> AbxSession {
+        let env = BrowserBinding.environment(pane: id, browser: nil, display: nil)
+        return AbxSession(name: env["ABX_SESSION"]!, socketDir: env["ABX_SOCKET_DIR"]!,
+                          stateDir: env["ABX_STATE_DIR"]!, profileDir: env["ABX_PROFILE_DIR"]!)
+    }
+}
+
+extension AbxStateReader {
+    /// 화면 하나의 모든 브라우저(기본 먼저, 그다음 추가 브라우저를 만든 순서)의 지금 상태와 작업별 done
+    func overview(_ session: AbxSession) -> [BrowserOverview.Browser] {
+        [BrowserOverview.Browser(status: status(session), dones: dones(session))] + browsers(session).map {
+            BrowserOverview.Browser(id: $0.id, name: $0.name, status: status($0.session), dones: dones($0.session))
+        }
+    }
+
+    /// 화면 하나의 모든 브라우저의 abx 세션(기본 먼저)
+    func sessions(_ session: AbxSession) -> [AbxSession] { [session] + browsers(session).map(\.session) }
 }
 
 /// 브라우저 머리 줄의 높이 눈금(4pt 격자): 줄 32, 그 안의 조절 단추(알약·제어 단추) 24 — 위아래 4

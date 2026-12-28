@@ -552,6 +552,11 @@ extension ScreencastStream {
     }
 }
 
+extension BrowserOverview.Browser {
+    /// 아직 유효한 넘김(닫힌 탭이 남긴 파일은 뺀 것) — 🌐·알림이 합쳐 보인다
+    public var openHandoffs: [AbxHandoff] { liveHandoffs }
+}
+
 extension NSLock {
     /// `withLock` 은 macOS 14 부터라 직접 둔다
     func locked<T>(_ body: () throws -> T) rethrows -> T {

@@ -47,6 +47,12 @@ final class BrowserPaneView: NSView {
     /// 사람이 이 칸 안을 눌렀거나 제어를 가져왔다(작은 창 자동 닫기를 막는다 — 보기만 한 것은 아님)
     var onUserInteraction: (() -> Void)?
 
+    func choose(_ choice: BrowserOverview.Choice) {
+        if case .tab(let tab) = choice, tab.browser == nil { showTab(tab.targetId) }
+    }
+
+    func shows(_ request: BrowserRequest) -> Bool { true }
+
     /// 탭 하나를 보인다(탭 칩을 누른 것과 같은 길 — 그 탭을 계속 보여 준다). 스트림이 아직 없으면 시작할 때.
     func showTab(_ targetId: String) {
         guard let feed else { pendingTab = targetId; return }
@@ -2520,7 +2526,7 @@ final class BrowserFeed {
 
     /// 제어 가져오기 = `abx handoff`. 에이전트가 하던 동작이 다음 단계에서 멈출 때까지 기다릴 수 있다(그동안 상태는 switching).
     func takeControl(completion: @escaping () -> Void) {
-        abx(["handoff", BrowserIndicator.takeMessage], timeout: 330, completion: completion)
+        abx(["handoff", AbxHandoff.takeMessage], timeout: 330, completion: completion)
     }
 
     /// AI에게 돌려주기 = `abx resume`. 부른 순간부터 사람 입력을 버린다(resume 이 끝나고 상태를 다시 읽기 전에도).

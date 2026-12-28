@@ -1465,11 +1465,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             fflush(stdout)
         case "browsers":
             // 브라우저: 화면마다 칩 상태, 열린 창마다 주인·창 보임·스트림·받은 프레임 수·제어·페이지 크기
-            for (id, status) in model.browserStates.sorted(by: { $0.key < $1.key }) {
-                print("browser-state \(id.prefix(4)) \(BrowserIndicator(status).map { "\($0)" } ?? "-") badge=\(model.browserAuto.badge(id) ? "결과 있음" : "-")")
+            let browsers = model.paneBrowsers.sorted { $0.key < $1.key }
+            for (id, list) in browsers where BrowserIndicator(list) != nil {
+                print("browser-state \(id.prefix(4)) \(BrowserIndicator(list).map { "\($0)" } ?? "-") badge=\(model.browserAuto.badge(id) ? "결과 있음" : "-")")
+                for browser in list { // 브라우저마다: 기본(-)·추가(b2…)
+                    let status = browser.status
+                    let tasks = status.tasks(at: Int64(Date().timeIntervalSince1970 * 1000)).map { "\($0.key):\($0.name)\($0.working ? "*" : "")" }
+                    print("browser-one \(id.prefix(4)) \(browser.id ?? "-") name=\(browser.name ?? "-") running=\(status.running) control=\(status.control.rawValue) "
+                        + "tabs=\(status.tabs.count) handoffs=\(browser.openHandoffs.count) dones=\(browser.dones.keys.sorted().joined(separator: ",")) tasks=[\(tasks.joined(separator: ", "))]")
+                }
             }
             // 상태가 없는 화면(에이전트가 끝낸 뒤 떠 있는 브라우저 없음)의 "결과 있음"도
-            for (id, state) in model.browserAuto.states.sorted(by: { $0.key < $1.key }) where model.browserStates[id] == nil && model.browserAuto.badge(id) {
+            for (id, state) in model.browserAuto.states.sorted(by: { $0.key < $1.key }) where BrowserIndicator(model.paneBrowsers[id] ?? []) == nil && model.browserAuto.badge(id) {
                 print("browser-state \(id.prefix(4)) - badge=결과 있음 doneAt=\(state.lastDoneAt.map(String.init) ?? "-")")
             }
             for controller in model.browserWindows.visible {
