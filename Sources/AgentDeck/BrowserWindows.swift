@@ -343,11 +343,6 @@ extension NSWindow {
     func present() {
         if AgentDeckEnv.isOn("NO_ACTIVATE") { orderBack(nil) } else { makeKeyAndOrderFront(nil) }
     }
-
-    /// 키보드를 가져가지 않고 보인다
-    func presentQuietly() {
-        if AgentDeckEnv.isOn("NO_ACTIVATE") { orderBack(nil) } else { orderFront(nil) }
-    }
 }
 
 /// 세션 하나의 브라우저 창(보는 곳이 "별도 창"인 세션). 창 크기가 곧 브라우저 크기(사람이 조작 중이거나 쉴 때 맞춘다).
@@ -378,8 +373,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func setTitle(_ name: String) { window?.title = "브라우저 · " + name }
 
+    private var level = BrowserDisplay.Level.normal
+
     /// 창 높이: 일반 / AgentDeck 쓸 때만 위(앱이 앞일 때만 떠 있음) / 항상 위
     func apply(_ level: BrowserDisplay.Level) {
+        self.level = level
         let floating: Bool
         switch level {
         case .normal: floating = false
@@ -396,7 +394,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if window.contentView !== pane { window.contentView = pane }
         pane.docked = false
         pane.attach()
-        guard !quietly else { window.presentQuietly(); return }
+        guard !quietly else {
+            let place = BrowserQuietOpen.place(level: level, appActive: NSApp.isActive && !AgentDeckEnv.isOn("NO_ACTIVATE"))
+            window.level = place.floating ? .floating : .normal // 뒤에 연 "항상 위" 창은 AgentDeck 으로 돌아오면 올린다(applyLevels)
+            if place.behind { window.orderBack(nil) } else { window.orderFront(nil) }
+            return
+        }
         window.present()
         window.makeFirstResponder(pane.focusTarget)
     }
