@@ -271,24 +271,28 @@ Dock 의 남은 AgentDeck 아이콘을 "강제 종료"해도 같다(2026-10-19 �
   설정 → 브라우저 "에이전트가 브라우저를 쓰면 작은 창 자동 열기"(기본 켬, `ui.json` 의 `autoOpenBrowser`, 모르는 값은 켬).
   - **시작 신호:** 어느 브라우저든 제어가 `agent`(잠금 소켓 + 살아 있는 잠금 pid). `BrowserStatusStore` 가 abx 폴더 쓰기 이벤트를 0.15초 모아 읽거나 2초마다 읽는다. 앱을 켠 첫 상태는 기억만.
     작은 창이 닫혀 있고, 설정이 켜 있고, 그 세션이 브라우저를 세션 창 안에서 보고, 이번 작업 중 사람이 닫은 적 없을 때만 연다. 키보드 포커스는 옮기지 않는다.
+    잠금은 30초 쉬면 풀리므로 끝으로 보지 않는다: 모두 done 이거나 브라우저가 꺼졌거나 정리한 뒤(`runOver`·`runOpen`)에 일해야 새 작업이고, 그때 누른 기록·닫은 기록을 지운다.
   - **끝 신호 `<세션>.done.<작업 key>.json`(`AbxDone`):** 작업 시작(앱이 본 때 − 3초)보다 오래됐거나 이미 처리한 것은 버린다. `requested`(남긴 결과)가 있으면 창을 둔 채(닫혀 있고 자동 열기가 켜 있으면 열고)
     그 탭을 보이고(`BrowserPaneView.showResult` — 앱이 고정한 것이라 다음 작업이 시작되면 푼다) 🌐 알약에 "결과 있음"(약 60초).
+    사람이 고른 작업·탭·모두 보기나 쥔 탭이 있으면 화면은 그대로 두고 알약과 "모두 보기" 단추로만 알린다(`BrowserPick` — 앱이 고른 것과 사람이 고른 것을 구별).
   - **끝나면 끄기(`BrowserAutoState.ending`, 작업 하나에 한 번):** ① 모든 브라우저의 모든 작업이 done → 5초 뒤 화면을 닫고, 켜진 브라우저가 있으면 `abx rest --if-unused-for 5`.
-    5초 안에 새 작업이 시작되면 거둔다. ② done 없이 턴이 끝남(세션이 완료·쉬는 중 — 입력 대기·오케스트레이션·백그라운드 일은 아님)이 60초 이어지고 그동안 어느 브라우저도 쓰지 않음 →
+    5초 안에 새 작업이 시작되면 거둔다. done 없는 작업(main 도)이 있으면 쉰 지 오래여도 ①이 아니다. ② done 없이 턴이 끝남(세션이 완료·쉬는 중 — 입력 대기·오케스트레이션·백그라운드 일은 아님)이 60초 이어지고 그동안 어느 브라우저도 쓰지 않고 에이전트가 입력을 쥐지도 않음 →
     모두 `abx rest --if-unused-for 60` 뒤 화면을 닫는다. 작은 창·도크·별도 창 모두, 누가 열었는지는 묻지 않는다. 늘 `rest` 다(`down` 아님 — 로그인·탭 기록이 남는다).
   - **그대로 두는 때:** 확인이 필요한 것이 남음(`needsUser`: 결과로 남긴 탭·넘긴 탭·전체 넘김·답 안 한 대화상자·사용자의 탭), 이번 작업 중 화면을 눌렀거나 제어를 가져옴(`userInteracted`), 사람이 칩으로 탭을 고정함.
     대화상자는 화면을 받는 동안만 안다(`BrowserPaneView.dialogs`).
-  - **저절로 닫은 것은 사람이 닫은 것이 아니다**(`autoClosed`): 다음 작업 때 보던 자리(별도 창이면 그 창, 포커스는 옮기지 않음)에 다시 연다. 사람이 닫으면 `dismissedThisRun` — 그 작업이 끝날 때까지 다시 열지 않는다.
+  - **저절로 닫은 것은 사람이 닫은 것이 아니다**(`autoClosed`): 자동 열기 설정이 켜 있으면 다음 작업 때 보던 자리(별도 창이면 그 창)에 다시 연다.
+    저절로 여는 것은 앱을 앞으로 가져오거나 키 창을 뺏지 않고, 다른 앱을 쓰는 중이면 별도 창을 맨 뒤에 둔다("항상 위"도 — AgentDeck 으로 돌아오면 올린다. `BrowserQuietOpen`). 사람이 닫으면 `dismissedThisRun` — 그 작업이 끝날 때까지 다시 열지 않는다.
     끝난 뒤 사람이 열면 "작업이 끝나서 껐습니다" + "다시 켜기"(`endedOff`)이고 다시 닫지 않는다.
   - **세션마다:** 백그라운드 세션의 열기·닫기는 그 세션의 열림 기록(`FloatState.setOpen`)과 알림만 바꾸고, 그 세션으로 갔을 때 보인다. 보이는 세션만 애니메이션.
   - 시험: `browser-autostate`(세션마다 `autoOpened`·`dismissed`·`badge`·`interacted`·`runOpen`·`endedAt`·`closeAt`·`autoClosed`·`pinned`·`resting`), `browsers` 의 `browser-state` 줄 `badge=`.
 - **모두 보기와 크게 보기(`BrowserCore/BrowserOverview` 의 순수 규칙, 화면은 `BrowserOverviewView`·`BrowserPaneView`):** 보일 작업(일하는 중·내 조작 필요·내가 조작 중·방금 끝남)이 둘 이상이면 격자,
   하나면 그 작업을 크게. 칸 = 작업 이름·브라우저 이름·상태 알약·페이지 제목·그림(그림이 없으면 까닭 글). 칸을 누르면(Tab·Space·VoiceOver 도) 크게, 머리 줄 "모두 보기" 단추(개수·상태)로 돌아온다.
   고른 것(`Layout.choice`)은 다음 계산에 되넣는다 — 사람이 쥔 화면은 새 작업이 와도 저절로 바뀌지 않고, 고른 작업의 탭이 닫히면 마지막 그림과 "끝남"을 보인다.
+  쥔 탭에서 연 새 탭(로그인 창 등)이 닫히면 그 탭을 연 탭과 고정으로 돌아온다(`BrowserPopups`).
   격자에서는 그리는 칸만 낮은 크기·화질로 받고 브라우저 창 크기는 바꾸지 않는다.
 - **창(`BrowserWindowController`, 세션마다 하나):** 머리 줄(상태 알약·제목·주소·기기 버튼·"⋯"·"제어 가져오기/에이전트에게 돌려주기") + 탭 칩 줄 + 화면 + 상태 줄.
   머리 줄은 4pt 격자(줄 32pt, 알약·제어 단추 24pt, 위아래 4·가로 8). 알약은 시스템 글꼴, 글자는 늘 `textPrimary`·상태 색은 아이콘·테두리·옅은 바탕에만
-  (에이전트 제어 중 = `agent` 초록, 내가 조작 중 = `human` 중립, 내 조작 필요·넘겨받는 중 = `statusAttention`, 쉬는 중 = `textSecondary`). 제목은 `textPrimary`, 주소는 `textSecondary` 로 따로 두어 모자라면 주소가 먼저 줄어든다.
+  (에이전트 제어 중 = `agent` 초록, 내가 조작 중 = `human` 중립, 내 조작 필요·넘겨받는 중 = `statusAttention`, 쉬는 중 = `textSecondary`). 제목은 `textPrimary`, 주소는 `textSecondary` 로 따로 두어 모자라면 주소가 먼저 줄어들고, 글자 조각만 남을 만큼 좁으면 숨긴다(`BrowserHeaderFit`).
   제어 단추(`PillButton`)는 가져오기 = `accentFill`+`onAccent`(그 화면의 주 버튼), 돌려주기 = `agent`+`onAgent`, 키보드 포커스 링을 그린다. 아래 상태 줄은 알약이 이미 말한 상태를 되풀이하지 않고 다음에 할 일이나 예외만 쓴다.
   AI 가 이 탭을 쥔 동안 화면에는 초록 테두리 하나만 가만히 둔다(번지는 빛·숨 쉬기·떠 있는 알약 없음 — 제어가 바뀔 때 `Motion.standard` 로 한 번 서서히 나타나고 사라짐, 동작 줄이기면 바로).
   제어 넘김(단추 색·글자)·알약·상태 줄 글은 `Motion.standard` 로 서서히 바뀌고, 탭 칩은 생길 때 서서히 나타나고 사라질 때 `Motion.exit` 로 걷힌다.
@@ -341,6 +345,7 @@ Dock 의 남은 AgentDeck 아이콘을 "강제 종료"해도 같다(2026-10-19 �
   abx 가 마지막으로 본 활성 탭(`targetId`)을 따라(그 탭이 이미 닫혔으면 보던 탭·첫 페이지) `Page.startScreencast`(JPEG q75, 최대 1440×900).
   프레임은 받자마자 확인(ack)하고, 백그라운드에서 풀고, 밀리면 최신 것만 그린다. 탭 이동 중 늦게 붙은 연결은 세대 번호로 뗀다.
   머리 줄의 주소·제목은 보이는 탭의 것(`Target.targetInfoChanged`).
+  연결을 끊은 뒤에도 같은 CDP 주소면 마지막으로 안 탭 목록을 기억한다(`BrowserPages` — 닫힌 탭의 넘김 파일이 남아도 칸이 되살아나 붙었다 끊었다 하지 않게).
 - **탭 칩(`BrowserTabs`, ego-browser 방식):** 탭이 둘 이상이면 머리 줄 아래에 칩 줄. 탭 목록은 CDP(`Target.targetCreated/Destroyed/InfoChanged`,
   사람이 연 탭도 바로)에 abx 의 `tabs.json`(이름·작업 공간·`openedBy`·`adopted`)을 붙인 것 — 작업 공간마다 묶고(main 먼저, 만든 순서), 사람 탭은 "내 탭"으로 뒤에.
   abx 가 모르는 탭은 사람 탭, Chrome 내부 페이지(chrome://newtab 등)는 뺀다. 이름 앞의 초록 점(`circle.fill`, `agent`) = AI 가 마지막으로 일한 탭(abx 활성 탭), 폰·태블릿으로 보는 탭은 `iphone`·`ipad` 기호.
@@ -349,6 +354,8 @@ Dock 의 남은 AgentDeck 아이콘을 "강제 종료"해도 같다(2026-10-19 �
 - **사람 조작(탭 단위):** "제어 가져오기" = `abx handoff --tab <targetId> --by-user`(에이전트 동작이 다음 단계에서 멈출 때까지 넘겨받는 중, 그 뒤 abx 가 입력 잠금을 푼다),
   "에이전트에게 돌려주기" = `abx resume --tab <targetId> --by-user`(예전 전체 넘김이 남아 있으면 `--all --by-user`. 누르던 버튼·조합 중 글자를 먼저 정리하고 누른 순간부터 입력을 버림). 입력은 보는 탭의 상태(`AbxStatus.control(of:)`)가 `user` 일 때만.
   한 탭을 쥔 동안에도 다른 작업은 계속되고, 상태 줄이 그 작업 이름을 말한다.
+  입력은 누를 때 보던 탭에만 보내고, 보는 탭이 바뀌거나 돌려주기 전에 누르던 버튼·조합 중 글자를 그 탭에서 정리한다(`BrowserInputGate`).
+  탭 단위 넘김을 모르는 예전 abx(`status --json` 에 `handoffs` 가 없음)에는 예전 말(`handoff <글>`·`resume`)로 부른다(`AbxControl`).
   - `BrowserScreenView`: 마우스(누름·뗌·끌기·오른쪽·가운데·휠·hover, 그림 밖에서 떼어도 떼기 전달) → `Input.dispatchMouseEvent`.
   - 키보드는 macOS 입력기(NSTextInputClient): 확정 → `Input.insertText`(조합 없이 친 ASCII 한 글자는 물리 키 code·VK·Shift 를 지킨 키 이벤트),
     조합 → `Input.imeSetComposition`, 편집 명령 선택자 → 키 + Chrome 편집 명령(실제 수정 키 유지 — ⇧⏎ 가 ⏎ 가 되지 않게).

@@ -50,39 +50,31 @@ final class BrowserPaneView: NSView {
     /// 사람이 이 칸 안을 눌렀거나 제어를 가져왔다(작은 창 자동 닫기를 막는다 — 보기만 한 것은 아님)
     var onUserInteraction: (() -> Void)?
 
-    /// 보일 것을 고른다: 작업(그 작업을 따라간다)·탭(그 탭에 고정)·모두 보기. 스트림이 아직 없으면 시작할 때.
+    /// 보일 것을 사람이 고른다: 작업(그 작업을 따라간다)·탭(그 탭에 고정)·모두 보기. 스트림이 아직 없으면 시작할 때.
     func choose(_ choice: BrowserOverview.Choice) {
-        userPinned = false
-        resultPinned = false
-        guard let feed else { pendingChoice = choice; return }
-        pendingChoice = nil
+        guard let feed else { pick.choose(choice); return }
         screen.hideCursor()
         feed.choose(choice)
     }
-    private var pendingChoice: BrowserOverview.Choice?
+    /// 무엇을 고른 상태인지(규칙은 BrowserPick). 스트림이 있으면 그쪽이 정하고 여기는 받아 둔 것이다
+    private var pick = BrowserPick()
 
     /// 사람이 칩을 눌러 고정한 탭을 보는 중(에이전트가 남긴 결과를 보이려고 앱이 고정한 것은 아님)
-    var pinnedByUser: Bool { userPinned && tabsPinned }
-    private var userPinned = false
-    private var tabsPinned = false
-    /// 앱이 결과 탭에 고정했다(사람이 누르면 사람의 것이 된다)
-    private var resultPinned = false
+    var pinnedByUser: Bool { pick.pinnedByUser }
 
-    /// 에이전트가 남긴 결과 탭을 보인다
+    /// 에이전트가 남긴 결과 탭을 보인다 — 사람이 고른 것이나 쥔 탭이 있으면 그대로 둔다(🌐 알약과 "모두 보기" 단추가 알린다)
     func showResult(_ tab: BrowserOverview.TabRef) {
-        choose(.tab(tab))
-        resultPinned = true
+        if let feed { feed.offer(tab) } else { pick.offer(tab) }
     }
 
     /// 새 작업이 시작됐다: 앱이 결과에 고정해 둔 것만 풀어 새 작업을 따라간다(사람이 쥔 화면은 바꾸지 않는다)
     func runStarted() {
-        guard resultPinned, control != .user, control != .switching else { return }
-        choose(.automatic)
+        if let feed { feed.runStarted() } else { pick.runStarted(holding: false) }
     }
 
     /// 사람이 칸 안을 눌렀다
     fileprivate func touched() {
-        resultPinned = false
+        if let feed { feed.touch() } else { pick.touch() }
         onUserInteraction?()
     }
 
@@ -104,6 +96,8 @@ final class BrowserPaneView: NSView {
     private let overview = BrowserOverviewView()
     /// 크게 보는 동안 다른 작업이 있으면 탭 칩 줄 맨 앞에: 작업 수와 가장 급한 상태
     private let allButton = AllTasksButton()
+    /// "모두 보기" 단추와 칩 줄 사이의 경계: 옆으로 밀린 칩은 이 선에서 잘린다(단추 끝에 걸치지 않는다)
+    private let allDivider = NSView()
     private var tabsAfterAll: NSLayoutConstraint!
     private var tabsAtEdge: NSLayoutConstraint!
     /// 지금 배치(BrowserOverview 의 규칙이 정한 것)
@@ -180,6 +174,7 @@ final class BrowserPaneView: NSView {
     private func updateTabRow() {
         let all = allButton.summary != nil && !isGrid
         allButton.isHidden = !all
+        allDivider.isHidden = !all || !showsChips
         tabsAtEdge.isActive = false
         tabsAfterAll.isActive = false
         (all ? tabsAfterAll : tabsAtEdge)?.isActive = true
@@ -279,7 +274,8 @@ final class BrowserPaneView: NSView {
             guard let self else { return }
             if editing { self.touched() }
             // 편집하는 동안은 제목을 접어 주소창을 넓힌다
-            self.titleLabel.isHidden = editing || self.titleLabel.stringValue.isEmpty
+            self.editingAddress = editing
+            self.fitHeader()
         }
         header.orientation = .horizontal
         header.spacing = Space.sm
@@ -341,7 +337,9 @@ final class BrowserPaneView: NSView {
         allButton.target = self
         allButton.action = #selector(showAll)
         allButton.isHidden = true
-        for view in [statePill, navBar, header, deviceButton, displayButton, controlButton, allButton, tabScroll, screen, overview, statusBar, placeholder, wakeButton, notice] {
+        allDivider.wantsLayer = true
+        allDivider.isHidden = true
+        for view in [statePill, navBar, header, deviceButton, displayButton, controlButton, allButton, allDivider, tabScroll, screen, overview, statusBar, placeholder, wakeButton, notice] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -361,6 +359,10 @@ final class BrowserPaneView: NSView {
             allButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Space.sm),
             allButton.centerYAnchor.constraint(equalTo: tabScroll.centerYAnchor),
             allButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Space.sm),
+            allDivider.leadingAnchor.constraint(equalTo: allButton.trailingAnchor, constant: Space.sm),
+            allDivider.widthAnchor.constraint(equalToConstant: 1),
+            allDivider.topAnchor.constraint(equalTo: allButton.topAnchor),
+            allDivider.bottomAnchor.constraint(equalTo: allButton.bottomAnchor),
             overview.topAnchor.constraint(equalTo: tabScroll.bottomAnchor),
             overview.leadingAnchor.constraint(equalTo: leadingAnchor),
             overview.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -392,7 +394,7 @@ final class BrowserPaneView: NSView {
             notice.widthAnchor.constraint(lessThanOrEqualToConstant: TermAppearance.scaled(460)),
         ])
         tabsAtEdge = tabScroll.leadingAnchor.constraint(equalTo: leadingAnchor)
-        tabsAfterAll = tabScroll.leadingAnchor.constraint(equalTo: allButton.trailingAnchor, constant: Space.xs)
+        tabsAfterAll = tabScroll.leadingAnchor.constraint(equalTo: allDivider.trailingAnchor)
         tabsAtEdge.isActive = true
         deviceAfterDisplay = deviceButton.trailingAnchor.constraint(equalTo: displayButton.leadingAnchor, constant: -Space.xs)
         deviceAtControl = deviceButton.trailingAnchor.constraint(equalTo: controlButton.leadingAnchor, constant: -Space.sm)
@@ -407,6 +409,7 @@ final class BrowserPaneView: NSView {
     private func refreshLayerColors() {
         layer?.backgroundColor = TermAppearance.background.cg(in: self)
         statusBar.layer?.backgroundColor = TermAppearance.chrome.cg(in: self)
+        allDivider.layer?.backgroundColor = TermAppearance.border.cg(in: self)
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -493,10 +496,8 @@ final class BrowserPaneView: NSView {
             if let status = self?.lastStatus { self?.show(.live(status, self?.shown)) }
             self?.refreshHistory() // 주소가 바뀌면 뒤로·앞으로 기록도
         }
-        feed.onTabs = { [weak self] chips, pinned in
-            self?.tabsPinned = pinned
-            self?.showTabs(chips, pinned: pinned)
-        }
+        feed.onTabs = { [weak self] chips, pinned in self?.showTabs(chips, pinned: pinned) }
+        feed.onPick = { [weak self] pick in self?.pick = pick }
         feed.onDialogs = { [weak self] dialogs in
             self?.dialogs = dialogs
             self?.onDialogs?()
@@ -532,10 +533,9 @@ final class BrowserPaneView: NSView {
         }
         self.feed = feed
         feed.setDocked(docked)
-        feed.start()
+        feed.start(pick: pick)
         loadCatalog(feed)
         feed.fit(to: screen.bounds.size)
-        if let choice = pendingChoice { pendingChoice = nil; feed.choose(choice) }
     }
 
     /// 브라우저 크기를 칸에 맞춘다(크기가 바뀌면 0.3초 모았다가 한 번).
@@ -796,13 +796,32 @@ final class BrowserPaneView: NSView {
         let title = title?.isEmpty == false ? title : nil
         let url = url?.isEmpty == false ? url : nil
         titleLabel.stringValue = title ?? ""
-        titleLabel.isHidden = title == nil || address.isEditing
         titleLabel.toolTip = title
         // 주소창은 브라우저가 떠 있으면 늘 있다(빈 탭이면 비어 있고 "주소 또는 검색어") — 편집 중이면 끝난 뒤에 보인다
         address.address = url ?? ""
-        address.isHidden = navBar.isHidden && url == nil && !address.isEditing // 이동 단추가 없으면(모두 보기·닫힌 탭) 빈 주소창도 없다
+        hasAddress = !navBar.isHidden || url != nil // 이동 단추가 없으면(모두 보기·닫힌 탭) 빈 주소창도 없다
         // 제목이 없고 주소만 있으면 주소가 머리 줄의 이름이다
         address.idleColor = title == nil ? TermAppearance.textPrimary : TermAppearance.textSecondary
+        fitHeader()
+    }
+
+    private var hasAddress = false
+    private var editingAddress = false
+
+    /// 제목·주소를 보일지(좁아서 글자 조각만 남을 것은 숨긴다 — 규칙은 BrowserHeaderFit). 편집하는 동안은 주소창만
+    private func fitHeader() {
+        let title = titleLabel.stringValue.isEmpty || editingAddress ? nil : Double(titleLabel.intrinsicContentSize.width)
+        let fit = BrowserHeaderFit.fit(available: Double(deviceButton.frame.minX - Space.sm - header.frame.minX), title: title,
+                                       address: hasAddress ? Double(address.intrinsicContentSize.width) : nil,
+                                       spacing: Double(Space.sm), scale: Double(TermAppearance.scaled(100)) / 100)
+        if titleLabel.isHidden == fit.title { titleLabel.isHidden = !fit.title }
+        let showsAddress = editingAddress || fit.address
+        if address.isHidden == showsAddress { address.isHidden = !showsAddress }
+    }
+
+    override func layout() {
+        super.layout()
+        fitHeader()
     }
 
     private func setPill(_ content: BrowserChipView.Content?) {
@@ -900,6 +919,7 @@ final class BrowserPaneView: NSView {
             screen.deviceKind = device?.isMobile == true ? device?.kind : nil
         }
         if shown != shownTarget {
+            screen.releaseInput() // 앞 탭에서 누르던 버튼·조합 중 글자를 이 탭에 잇지 않는다
             shownTarget = shown
             history = nil
             refreshHistory() // 뒤로·앞으로는 그 탭의 기록
@@ -1029,17 +1049,17 @@ final class BrowserPaneView: NSView {
         touched()
         guard chips.indices.contains(sender.tag) else { return }
         screen.hideCursor() // 다른 탭으로 가면 그 커서는 이제 보이지 않는 탭의 것
-        userPinned = true
         feed?.watch(chips[sender.tag].targetId)
     }
 
     @objc private func closeChip(_ sender: NSMenuItem) {
+        touched()
         guard chips.indices.contains(sender.tag) else { return }
         feed?.closeTab(chips[sender.tag].targetId)
     }
 
     @objc private func followAgent() {
-        userPinned = false
+        touched()
         feed?.follow()
     }
 
@@ -1100,9 +1120,9 @@ final class BrowserPaneView: NSView {
         }
         if control == .user {
             pendingMove = nil
-            screen.releaseInput() // 누르던 버튼·조합 중 글자를 먼저 정리하고
-            givingBack = true     // 이 순간부터 입력을 버린 뒤
-            feed.giveBack(completion: done) // 돌려준다
+            screen.releaseInput()
+            givingBack = true // 이 순간부터 입력을 버린 뒤
+            feed.giveBack(completion: done) // 돌려준다(누르던 버튼·조합 중 글자는 넘기기 전에 정리한다)
         } else {
             feed.takeControl(completion: done)
             window?.makeFirstResponder(screen)
@@ -1238,8 +1258,9 @@ final class BrowserPaneView: NSView {
         if navBar.isHidden == visible {
             if !visible, address.isEditing { leaveAddress() }
             navBar.isHidden = !visible
-            address.isHidden = !visible
+            hasAddress = visible
             placeHeader()
+            fitHeader()
         }
         if !visible { history = nil; pendingMove = nil }
         updateNavButtons()
@@ -1290,7 +1311,9 @@ final class BrowserPaneView: NSView {
         guard !navBar.isHidden else { return }
         touched()
         // 이미 편집 중이면 친 글을 두고 전체만 다시 고른다
-        if address.isEditing { address.currentEditor()?.selectAll(nil) } else { window?.makeFirstResponder(address) }
+        if address.isEditing { address.currentEditor()?.selectAll(nil); return }
+        address.isHidden = false // 좁아서 숨겼어도 편집은 할 수 있다
+        window?.makeFirstResponder(address)
     }
 
     /// 이동 하나. 사람이 제어를 가졌으면 바로, 아니면 제어를 먼저 가져오고(toggleControl — 머리 줄 버튼과 같은 길) 받으면 한다.
@@ -1373,13 +1396,8 @@ final class BrowserPaneView: NSView {
     var acceptsInput: Bool { control == .user && !givingBack && feed != nil }
 
     func send(_ method: String, _ params: [String: Any]) {
-        guard acceptsInput else { return }
-        feed?.input(method, params)
-    }
-
-    /// 정리용 입력(누르던 버튼 떼기·조합 취소): 제어가 막 넘어간 뒤에도 보낸다 — 남겨 두면 다음 조작에 섞인다
-    func sendCleanup(_ method: String, _ params: [String: Any]) {
-        feed?.cleanup(method, params)
+        guard acceptsInput, let shownTarget else { return }
+        feed?.input(method, params, to: shownTarget)
     }
 
     /// 마우스 밑 요소가 정한 커서를 페이지에 묻는다(입력이 아니라 읽기라 제어와 상관없이 — 스트림이 없으면 nil)
@@ -1422,9 +1440,9 @@ final class BrowserPaneView: NSView {
     /// 선택한 글(입력 칸 안의 선택 포함)을 macOS 클립보드로. cut 이면 같은 계산 안에서 지운다
     /// (읽기와 지우기 사이에 다른 입력이 끼어 엉뚱한 선택을 지우지 않게).
     func copySelection(cut: Bool = false) {
-        guard acceptsInput, let feed else { return }
+        guard acceptsInput, let feed, let shownTarget else { return }
         let js = "(() => {" + Self.focusedJS + (cut ? "if (text) doc.execCommand('delete');" : "") + "return text; })()"
-        feed.evaluate(js) { [weak self] value in
+        feed.evaluate(js, asInputTo: shownTarget) { [weak self] value in
             // 그 사이 스트림이 바뀌었거나(멈춤·다시 시작) 제어가 넘어갔으면 버린다
             guard let self, self.feed === feed, let text = value as? String, !text.isEmpty else { return }
             NSPasteboard.general.clearContents()
@@ -1532,7 +1550,6 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
     /// 보기만 한다(모두 보기의 칸): 마우스·키보드를 받지 않는다
     var passive = false
     private var marked = ""
-    private var pressedButton: BrowserInput.Button = .none
     private var lastMove = Date.distantPast
     private var tracking: NSTrackingArea?
 
@@ -1975,17 +1992,13 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
 
     override func mouseExited(with event: NSEvent) { setPageCursor(.arrow) }
 
-    /// 누르던 버튼을 떼고 조합 중 글자를 지운다(제어를 돌려줄 때·스트림을 멈출 때). 제어 확인 없이 보낸다.
+    /// 조합 중이던 글자를 잊는다(보는 탭이 바뀔 때·제어를 돌려줄 때·스트림을 멈출 때). 페이지에 남은 것은 그 탭을 떠나기 전에
+    /// BrowserFeed 가 그 탭에서 정리한다(BrowserInputGate — 누르던 버튼도)
     func releaseInput() {
-        if pressedButton != .none, let pane {
-            pane.sendCleanup("Input.dispatchMouseEvent", BrowserInput.mouse(.released, at: lastCSS ?? .zero, button: pressedButton))
-        }
-        pressedButton = .none
-        if !marked.isEmpty {
-            pane?.sendCleanup("Input.imeSetComposition", ["text": "", "selectionStart": 0, "selectionEnd": 0])
-            marked = ""
-            inputContext?.discardMarkedText()
-        }
+        lastCSS = nil
+        guard !marked.isEmpty else { return }
+        marked = ""
+        inputContext?.discardMarkedText()
     }
 
     // MARK: 마우스
@@ -2017,16 +2030,15 @@ final class BrowserScreenView: NSView, NSTextInputClient, NSMenuItemValidation {
         pane?.touched()
         window?.makeFirstResponder(self)
         lastClick = convert(event.locationInWindow, from: nil)
-        pressedButton = .left
         mouse(event, .pressed, .left)
     }
-    override func mouseUp(with event: NSEvent) { mouse(event, .released, .left); pressedButton = .none }
+    override func mouseUp(with event: NSEvent) { mouse(event, .released, .left) }
     override func mouseDragged(with event: NSEvent) { mouse(event, .moved, .left) }
-    override func rightMouseDown(with event: NSEvent) { pane?.touched(); pressedButton = .right; mouse(event, .pressed, .right) }
-    override func rightMouseUp(with event: NSEvent) { mouse(event, .released, .right); pressedButton = .none }
+    override func rightMouseDown(with event: NSEvent) { pane?.touched(); mouse(event, .pressed, .right) }
+    override func rightMouseUp(with event: NSEvent) { mouse(event, .released, .right) }
     override func rightMouseDragged(with event: NSEvent) { mouse(event, .moved, .right) }
-    override func otherMouseDown(with event: NSEvent) { pane?.touched(); pressedButton = .middle; mouse(event, .pressed, .middle) }
-    override func otherMouseUp(with event: NSEvent) { mouse(event, .released, .middle); pressedButton = .none }
+    override func otherMouseDown(with event: NSEvent) { pane?.touched(); mouse(event, .pressed, .middle) }
+    override func otherMouseUp(with event: NSEvent) { mouse(event, .released, .middle) }
 
     override func mouseMoved(with event: NSEvent) {
         queryPageCursor(event)
@@ -2163,10 +2175,8 @@ private final class BrowserLink {
     var connecting = false
     /// 붙는 중에 끊기·멈춤이 오면 늦게 열린 연결을 버리려는 세대 번호
     var generation = 0
-    /// 브라우저가 지금 연 페이지들(CDP 순서) — 사람이 연 탭도 abx 를 거치지 않고 바로 안다
-    var pages: [BrowserTabs.Page] = []
-    /// 이미 열려 있던 탭까지 다 받았다
-    var pagesKnown = false
+    /// 브라우저가 연 페이지들 — 사람이 연 탭도 abx 를 거치지 않고 바로 알고, 끊은 뒤에도 마지막으로 안 것을 기억한다
+    var pages = BrowserPages()
     /// 그리는 탭마다 하나. 안 보게 된 것도 잠깐(대화상자가 떠 있으면 닫힐 때까지) 둔다
     var streams: [String: ScreencastStream] = [:] { didSet { router.set(Array(streams.values)) } }
     /// 안 보게 된 탭 → 그때
@@ -2184,15 +2194,13 @@ private final class BrowserLink {
         self.status = status
     }
 
-    func hasPage(_ target: String) -> Bool {
-        pagesKnown ? pages.contains { $0.targetId == target } : status.tabs.contains { $0.targetId == target }
-    }
+    func hasPage(_ target: String) -> Bool { pages.list(status).contains { $0.targetId == target } }
 
     var hasPendingDialogs: Bool { streams.values.contains(where: \.hasPendingDialogs) }
 
     /// 규칙(`BrowserOverview`)에 넘길 지금
     var browser: BrowserOverview.Browser {
-        BrowserOverview.Browser(id: id, name: name, status: status, dones: dones, pages: pagesKnown ? Set(pages.map(\.targetId)) : nil,
+        BrowserOverview.Browser(id: id, name: name, status: status, dones: dones, pages: pages.open(status),
                                 unresponsive: Set(streams.filter { $0.value.isUnresponsive }.keys),
                                 dialogs: Set(streams.filter { $0.value.currentDialog != nil }.keys))
     }
@@ -2241,6 +2249,8 @@ final class BrowserFeed {
     /// 답하지 않은 대화상자가 있는 탭(브라우저 id → targetId)이 바뀜
     var onDialogs: (([String?: Set<String>]) -> Void)?
     private var lastDialogs: [String?: Set<String>] = [:]
+    /// 고른 것이나 고른 쪽이 바뀜
+    var onPick: ((BrowserPick) -> Void)?
 
     private let session: AbxSession
     private let queue = DispatchQueue(label: "agentdeck.browser.feed")
@@ -2264,8 +2274,14 @@ final class BrowserFeed {
 
     // 무엇을 보일지
     private var overview = BrowserOverview()
-    /// 사람이 고른 것. 규칙이 돌려준 값(`Layout.choice`)을 늘 다시 넣는다
-    private var choice: BrowserOverview.Choice = .automatic
+    /// 사람이나 앱이 고른 것. 규칙이 돌려준 값(`Layout.choice`)을 늘 다시 넣는다(`reflect`)
+    private var pick = BrowserPick() {
+        didSet {
+            guard pick != oldValue else { return }
+            let pick = pick
+            DispatchQueue.main.async { [weak self] in self?.onPick?(pick) }
+        }
+    }
     private var layout: BrowserOverview.Layout?
     /// 크게 보기에서 보이는 탭(격자면 nil)
     private var shown: BrowserShown?
@@ -2278,10 +2294,14 @@ final class BrowserFeed {
     private var wanted: [BrowserOverview.TabRef: ScreencastSettings] = [:]
 
     // 사람의 조작
-    /// 사람이 쥔 탭에서 연 새 탭 — 그 탭을 보이고 제어도 함께 가져온다
-    private var userTab: BrowserOverview.TabRef?
-    /// 그 새 탭의 제어를 가져오는 중(그동안은 연 탭을 쥔 것으로 규칙에 알린다)
-    private var taking: (tab: BrowserOverview.TabRef, opener: BrowserOverview.TabRef)?
+    /// 입력을 보는 탭에만 보내고, 떠나기 전에 정리한다
+    private lazy var gate = BrowserInputGate(
+        control: { [unowned self] tab in releasing.contains(tab.targetId) ? .agent : control(of: tab) },
+        post: { [unowned self] tab, method, params in link(tab.browser)?.streams[tab.targetId]?.post(method, params) })
+    /// 사람이 쥔 탭에서 연 새 탭 — 그 탭을 보이고 제어도 함께 가져온다. 닫히면 연 탭으로 돌아온다
+    private var popups = BrowserPopups()
+    /// 제어를 가져오는 중인 새 탭(그동안은 연 탭을 쥔 것으로 규칙에 알린다)
+    private var taking: Set<BrowserOverview.TabRef> = []
     /// 그렇게 함께 쥔 탭들(돌려줄 때 함께)
     private var takenTogether: Set<BrowserOverview.TabRef> = []
     /// 돌려주는 중인 탭(abx resume 을 보냄)
@@ -2318,8 +2338,10 @@ final class BrowserFeed {
         if new.screencast != old.screencast { update() }
     }
 
-    func start() {
+    /// `pick`: 스트림이 없는 동안 고른 것
+    func start(pick: BrowserPick) {
         queue.async { [self] in
+            self.pick = pick
             guard locateRunner(), !paused else { return }
             startTimer()
         }
@@ -2353,6 +2375,7 @@ final class BrowserFeed {
     func pause() {
         queue.async { [self] in
             guard !stopped, !paused else { return }
+            gate.release()
             paused = true
             timer?.cancel()
             timer = nil
@@ -2405,8 +2428,10 @@ final class BrowserFeed {
         onCursor = nil
         onNotice = nil
         onDialogs = nil
+        onPick = nil
         if let optionsObserver { NotificationCenter.default.removeObserver(optionsObserver) }
         queue.async { [self] in
+            gate.release()
             stopped = true
             timer?.cancel()
             watchers.values.forEach { $0.cancel() }
@@ -2500,25 +2525,36 @@ final class BrowserFeed {
         guard !halted, loaded else { return }
         let wasShown = shown?.tab
 
-        // 사람이 연 새 탭: 닫혔거나 더는 쥐고 있지 않으면 잊는다
-        if let tab = userTab, link(tab.browser)?.hasPage(tab.targetId) != true || (taking == nil && !held(tab)) { userTab = nil }
-        takenTogether = takenTogether.filter { held($0) || taking?.tab == $0 }
-        let showing = taking.map(\.opener) ?? userTab ?? shown.flatMap { $0.closed ? nil : $0.tab }
+        // 사람이 연 새 탭이 닫혔으면 그 탭을 연 탭과 고정으로 돌아간다
+        func isOpen(_ tab: BrowserOverview.TabRef) -> Bool { link(tab.browser)?.hasPage(tab.targetId) == true }
+        taking = taking.filter(isOpen)
+        takenTogether = takenTogether.filter { held($0) || taking.contains($0) }
+        let back = popups.settle(pick: &pick, isOpen: isOpen, isHeld: { held($0) || taking.contains($0) })
+        var showing = popups.current ?? back ?? shown.flatMap { $0.closed ? nil : $0.tab }
+        while let tab = showing, taking.contains(tab), let opener = popups.opener(of: tab) { showing = opener }
 
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let layout = overview.update(links.map(\.browser), choice: choice, now: now, width: gridWidth,
-                                     spacing: Double(BrowserOverviewView.spacing), onScreen: onScreen, showing: showing)
-        choice = layout.choice // 반드시 되넣는다: 옛 고름을 다시 넣으면 방금 고른 것으로 보아 쥔 화면이 바뀐다
+        let browsers = links.map(\.browser)
+        func arrange() -> BrowserOverview.Layout {
+            let layout = overview.update(browsers, choice: pick.choice, now: now, width: gridWidth,
+                                         spacing: Double(BrowserOverviewView.spacing), onScreen: onScreen, showing: showing)
+            pick.reflect(layout.choice) // 반드시 되넣는다: 옛 고름을 다시 넣으면 방금 고른 것으로 보아 쥔 화면이 바뀐다
+            return layout
+        }
+        var layout = arrange()
+        if pick.settle(holding: BrowserPick.holding(browsers, showing: showing)) { layout = arrange() } // 에이전트가 남긴 결과
         self.layout = layout
 
         // 다른 알림보다 먼저: 격자인지 크게 보기인지 알아야 뒤의 카드·그림·상태를 제자리에 보인다
-        DispatchQueue.main.async { [weak self] in self?.onLayout?(layout) }
+        DispatchQueue.main.async { [weak self, layout] in self?.onLayout?(layout) }
+        let next = layout.mode == .single ? single(layout, now: now) : nil
+        // 보는 탭이 바뀌기 전에: 떠나는 탭에서 누르던 버튼·조합 중 글자를 그 탭에서 정리한다
+        gate.look(at: next.flatMap { $0.closed ? nil : $0.tab })
+        shown = next
         switch layout.mode {
         case .grid:
-            shown = nil
             wanted = Dictionary(layout.stream.map { ($0, .overview) }, uniquingKeysWith: { a, _ in a })
         case .single:
-            shown = single(layout, now: now)
             shownBrowser = shown?.tab.browser ?? shownBrowser
             wanted = shown.map { $0.closed ? [:] : [$0.tab: options.screencast] } ?? [:]
         }
@@ -2568,7 +2604,7 @@ final class BrowserFeed {
             let here = status?.tasks(at: now).contains { $0.working && $0.currentTab?.targetId == tab.targetId } ?? false
             return BrowserShown(tab: tab, task: key.map { .init(browser: tab.browser, task: $0) }, closed: closed, agentHere: here && !closed)
         }
-        if let userTab { return make(userTab, task: nil) }
+        if let popup = popups.current { return make(popup, task: nil) }
         if let focus = layout.focus {
             shownBrowser = focus.browser
             guard let link = link(focus.browser), link.status.running else { return nil }
@@ -2580,7 +2616,7 @@ final class BrowserFeed {
             shownBrowser = (links.first { $0.status.running })?.id
         }
         guard let link = link(shownBrowser), link.status.running else { return nil }
-        let open = link.pagesKnown ? link.pages.filter { !Self.internalPage($0.url) }.map(\.targetId) : link.status.tabs.map(\.targetId)
+        let open = link.pages.list(link.status).filter { !Self.internalPage($0.url) }.map(\.targetId)
         // 오래된 기록(이미 닫힌 탭) 때문에 보던 화면을 떼었다 붙였다 하지 않게 고른다(ScreencastStream.choose)
         let current = shown.flatMap { $0.tab.browser == link.id ? $0.tab.targetId : nil }
         return ScreencastStream.choose(wanted: link.status.activeTab?.targetId, current: current, open: open)
@@ -2619,17 +2655,36 @@ final class BrowserFeed {
     /// 사람이 골랐다: 작업(그 작업을 따라간다)·탭(그 탭에 고정)·모두 보기
     func choose(_ choice: BrowserOverview.Choice) {
         queue.async { [self] in
-            self.choice = choice
-            userTab = nil
+            pick.choose(choice)
+            popups.clear()
             update()
         }
     }
 
+    /// 에이전트가 남긴 결과 탭: 사람이 고른 것이나 쥔 탭이 없으면 보인다(update — 화면이 가려져 있으면 다시 보일 때)
+    func offer(_ tab: BrowserOverview.TabRef) {
+        queue.async { [self] in
+            pick.offer(tab)
+            update()
+        }
+    }
+
+    /// 새 작업이 시작됐다
+    func runStarted() {
+        queue.async { [self] in
+            pick.runStarted(holding: BrowserPick.holding(links.map(\.browser), showing: shown?.tab))
+            update()
+        }
+    }
+
+    /// 사람이 칸 안을 눌렀다
+    func touch() { queue.async { [self] in pick.touch() } }
+
     /// 탭 칩을 눌렀다: 크게 보는 브라우저의 그 탭에 고정
     func watch(_ target: String) {
         queue.async { [self] in
-            choice = .tab(.init(browser: shownBrowser, targetId: target))
-            userTab = nil
+            pick.choose(.tab(.init(browser: shownBrowser, targetId: target)))
+            popups.clear()
             update()
         }
     }
@@ -2637,8 +2692,8 @@ final class BrowserFeed {
     /// "에이전트 따라가기": 보던 탭의 작업을 따라간다(사람의 탭이었으면 저절로 정하게)
     func follow() {
         queue.async { [self] in
-            choice = shown?.task.map { .task($0) } ?? .automatic
-            userTab = nil
+            pick.choose(shown?.task.map { .task($0) } ?? .automatic)
+            popups.clear()
             update()
         }
     }
@@ -2658,7 +2713,7 @@ final class BrowserFeed {
     /// 칩 메뉴의 "탭 닫기"(사람이 닫는다 — 누가 연 탭이든)
     func closeTab(_ target: String) {
         queue.async { [self] in
-            (links.first { $0.pages.contains { $0.targetId == target } })?.client?.post("Target.closeTarget", ["targetId": target])
+            (links.first { $0.pages.pages.contains { $0.targetId == target } })?.client?.post("Target.closeTarget", ["targetId": target])
         }
     }
 
@@ -2700,9 +2755,7 @@ final class BrowserFeed {
 
     private func chips(of link: BrowserLink) -> [BrowserTabs.Chip] {
         let target = shown.flatMap { $0.tab.browser == link.id ? $0.tab.targetId : nil }
-        // 붙기 전에는 abx 가 적은 탭으로
-        let pages = link.pagesKnown ? link.pages : link.status.tabs.map { BrowserTabs.Page(targetId: $0.targetId, url: $0.url, title: $0.title) }
-        var chips = BrowserTabs.chips(pages: pages, tabs: link.status.tabs, shown: target, keep: populatedBlanks, devices: link.status.devices)
+        var chips = BrowserTabs.chips(pages: link.pages.list(link.status), tabs: link.status.tabs, shown: target, keep: populatedBlanks, devices: link.status.devices)
         // 초록 점은 작업마다 그 작업의 현재 탭에(엔진의 활성 탭은 마지막에 명령한 작업 하나의 것이다). 예전 abx 는 활성 탭
         if link.status.tabs.contains(where: { $0.current != nil }) {
             let current = Set(link.status.tabs.filter { $0.current == true }.map(\.targetId))
@@ -2711,7 +2764,7 @@ final class BrowserFeed {
         return chips
     }
 
-    private var pinned: Bool { if case .tab = choice { return true } else { return false } }
+    private var pinned: Bool { pick.pinned }
 
     private func publishTabs() {
         guard layout?.mode == .single, let link = link(shownBrowser) else { return }
@@ -2721,7 +2774,7 @@ final class BrowserFeed {
 
     /// 보는 탭의 주소·제목(브라우저가 아는 것이 abx 의 기록보다 새것)
     private func publishPage() {
-        guard let tab = shown?.tab, let page = link(tab.browser)?.pages.first(where: { $0.targetId == tab.targetId }) else { return }
+        guard let tab = shown?.tab, let page = link(tab.browser)?.pages.pages.first(where: { $0.targetId == tab.targetId }) else { return }
         if let last = lastPage, last == (page.targetId, page.url, page.title) { return }
         lastPage = (page.targetId, page.url, page.title)
         DispatchQueue.main.async { [weak self] in self?.onPage?(page.url, page.title) }
@@ -2798,7 +2851,7 @@ final class BrowserFeed {
                     let back = link.leaving.removeValue(forKey: target) != nil
                     stream.update(settings: settings)
                     if back { stream.resumeFrames() }
-                } else if link.pagesKnown, link.hasPage(target) {
+                } else if link.pages.known, link.hasPage(target) {
                     open(target, settings, on: link)
                 }
             }
@@ -2902,15 +2955,14 @@ final class BrowserFeed {
                 }
                 link.client = client
                 link.url = url
-                link.pages = []
-                link.pagesKnown = false
+                link.pages.connected(to: url)
                 Task { [weak self] in
                     // 이미 열린 탭들은 답보다 먼저 targetCreated 로 온다(pageEvent)
                     let ok = (try? await client.send("Target.setDiscoverTargets", ["discover": true])) != nil
                     queue.async {
                         guard let self, link.client === client else { return }
                         guard ok else { self.disconnect(link); return }
-                        link.pagesKnown = true
+                        link.pages.listed()
                         self.update()
                     }
                 }
@@ -2925,21 +2977,15 @@ final class BrowserFeed {
             guard let info = params["targetInfo"] as? [String: Any], info["type"] as? String == "page",
                   let id = info["targetId"] as? String else { return }
             let page = BrowserTabs.Page(targetId: id, url: info["url"] as? String ?? "", title: info["title"] as? String ?? "")
-            if let i = link.pages.firstIndex(where: { $0.targetId == id }) {
-                guard link.pages[i] != page else { return }
-                link.pages[i] = page
-            } else {
-                link.pages.append(page)
-                if link.pagesKnown { opened(id, opener: info["openerId"] as? String, on: link) }
-            }
+            guard let change = link.pages.update(page) else { return }
+            if change == .added, link.pages.known { opened(id, opener: info["openerId"] as? String, on: link) }
         case "Target.targetDestroyed":
-            guard let id = params["targetId"] as? String, let i = link.pages.firstIndex(where: { $0.targetId == id }) else { return }
-            link.pages.remove(at: i)
+            guard let id = params["targetId"] as? String, link.pages.close(id) else { return }
             if link.streams[id] != nil { close(id, on: link) } // 연결은 탭과 함께 사라졌다
         default:
             return
         }
-        if link.pagesKnown { scheduleUpdate() }
+        if link.pages.known { scheduleUpdate() }
     }
 
     /// 사람이 쥔 탭에서 연 새 탭(링크의 target=_blank 등)은 바로 따라가고, 이어서 조작할 수 있게 그 탭의 제어도 가져온다.
@@ -2948,32 +2994,34 @@ final class BrowserFeed {
         guard let current = shown?.tab, current.browser == link.id, let opener, opener == current.targetId,
               link.status.control(of: opener) == .user, !releasing.contains(opener) else { return }
         let tab = BrowserOverview.TabRef(browser: link.id, targetId: target)
-        userTab = tab
-        if pinned { choice = .tab(tab) } // 고른 탭에서 연 새 탭도 계속 본다
+        popups.opened(tab, by: current, pick: &pick) // 고른 탭에서 연 새 탭도 계속 본다
         // 예전 방식으로 브라우저 전체를 쥐고 있으면 새 탭도 이미 사람 차례다
         guard link.status.handoff == nil else { return }
-        taking = (tab, current)
+        taking.insert(tab)
         takenTogether.formUnion([tab, current])
-        abx([["handoff", "--tab", target, "--by-user", AbxHandoff.takeMessage]], on: link.session, timeout: 330) { [weak self] in
-            if self?.taking?.tab == tab { self?.taking = nil }
+        abx({ [AbxControl.take(target, tabs: $0)] }, on: link.session, timeout: 330) { [weak self] in
+            _ = self?.taking.remove(tab)
         }
     }
 
     private func disconnect(_ link: BrowserLink) {
         link.generation += 1
         link.connecting = false
-        for (target, stream) in link.streams {
-            frames[target] = nil
-            Task { await stream.stop() }
+        link.streams.keys.forEach { frames[$0] = nil }
+        if let client = link.client {
+            client.onClose = nil
+            // 떼라는 답을 받은 뒤에 닫는다: 바로 닫으면 방금 보낸 정리 입력(버튼 떼기·조합 취소)이 버려질 수 있다
+            let streams = Array(link.streams.values)
+            Task {
+                for stream in streams { await stream.stop() }
+                client.close()
+            }
         }
         let hadNotice = shown?.tab.browser == link.id && !link.streams.isEmpty
         link.streams = [:]
         link.leaving = [:]
         link.attached = []
-        link.pages = []
-        link.pagesKnown = false
-        link.client?.onClose = nil
-        link.client?.close()
+        link.pages.disconnected(tabs: link.status.tabs)
         link.client = nil
         link.url = nil
         if hadNotice { DispatchQueue.main.async { [weak self] in self?.onNotice?(nil, nil) } }
@@ -2988,17 +3036,12 @@ final class BrowserFeed {
     }
 
     /// 사람 입력을 지금 보는 탭에 보낸다. 그 탭의 제어가 사람에게 있을 때만(뷰도 거르지만 상태가 막 바뀐 경우까지),
-    /// 돌려주는 중에는 버린다.
-    func input(_ method: String, _ params: [String: Any]) {
+    /// 돌려주는 중이거나 그새 보는 탭이 `target`(누를 때 보던 탭)에서 바뀌었으면 버린다(BrowserInputGate).
+    func input(_ method: String, _ params: [String: Any], to target: String) {
         queue.async { [self] in
-            guard userDrives else { return }
-            stream?.post(method, params)
+            guard !halted else { return }
+            gate.send(method, params, to: target)
         }
-    }
-
-    /// 정리용 입력(버튼 떼기·조합 취소)은 제어와 상관없이 보낸다
-    func cleanup(_ method: String, _ params: [String: Any]) {
-        queue.async { [self] in stream?.post(method, params) }
     }
 
     /// 브라우저 페이지 크기를 칸에 맞춘다(지금 보는 탭의 창). 탭을 옮겨 가거나 다시 붙으면 또 맞춘다.
@@ -3073,9 +3116,10 @@ final class BrowserFeed {
         }
     }
 
-    func evaluate(_ expression: String, completion: @escaping (Any?) -> Void) {
+    /// `asInputTo`: 페이지를 바꾸는 식(잘라내기) — 입력과 같은 규칙으로, 사람이 쥔 그 탭을 아직 볼 때만
+    func evaluate(_ expression: String, asInputTo target: String? = nil, completion: @escaping (Any?) -> Void) {
         queue.async { [self] in
-            guard let stream else { DispatchQueue.main.async { completion(nil) }; return } // 기다리는 쪽이 멈춰 있지 않게
+            guard let stream, target == nil || (userDrives && shown?.tab.targetId == target) else { DispatchQueue.main.async { completion(nil) }; return } // 기다리는 쪽이 멈춰 있지 않게
             Task {
                 let value = await stream.evaluate(expression)
                 DispatchQueue.main.async { completion(value) }
@@ -3088,7 +3132,7 @@ final class BrowserFeed {
     func takeControl(completion: @escaping () -> Void) {
         queue.async { [self] in
             guard let tab = shown?.tab, let link = link(tab.browser) else { DispatchQueue.main.async(execute: completion); return }
-            abx([["handoff", "--tab", tab.targetId, "--by-user", AbxHandoff.takeMessage]], on: link.session, timeout: 330) {
+            abx({ [AbxControl.take(tab.targetId, tabs: $0)] }, on: link.session, timeout: 330) {
                 DispatchQueue.main.async(execute: completion)
             }
         }
@@ -3103,10 +3147,11 @@ final class BrowserFeed {
             if takenTogether.contains(tab) {
                 targets += takenTogether.filter { $0 != tab && $0.browser == tab.browser && held($0) }.map(\.targetId)
             }
+            gate.release() // 아직 내 차례일 때: 누르던 버튼·조합 중 글자를 정리한다
             releasing.formUnion(targets)
             takenTogether.subtract(targets.map { .init(browser: tab.browser, targetId: $0) })
-            let commands = link.status.handoff != nil ? [["resume", "--all", "--by-user"]] : targets.map { ["resume", "--tab", $0, "--by-user"] }
-            abx(commands, on: link.session, timeout: 30) { [weak self] in
+            let whole = link.status.handoff != nil
+            abx({ AbxControl.giveBack(targets, whole: whole, tabs: $0) }, on: link.session, timeout: 30) { [weak self] in
                 self?.releasing.subtract(targets)
                 DispatchQueue.main.async(execute: completion)
             }
@@ -3193,13 +3238,21 @@ final class BrowserFeed {
         }
     }
 
-    /// abx 명령들을 차례로(그 브라우저의 환경으로). 끝나면 `completion`(queue 에서) 뒤에 상태를 다시 읽는다
-    private func abx(_ commands: [[String]], on session: AbxSession, timeout: TimeInterval, completion: @escaping () -> Void) {
+    /// 이 abx 가 탭 단위로 넘길 줄 아는지(확인한 것만 기억한다 — 쓰는 동안 새 abx 로 바뀔 수 있다)
+    private var handsOverTabs = false
+
+    /// 제어를 넘기는 abx 명령들을 차례로(그 브라우저의 환경으로). `commands` 는 탭 단위 넘김을 아는 abx 인지를 받는다(아니면 예전 말로, 확인하지 못하면 아는 것으로 본다).
+    /// 끝나면 `completion`(queue 에서) 뒤에 상태를 다시 읽는다
+    private func abx(_ commands: @escaping (Bool) -> [[String]], on session: AbxSession, timeout: TimeInterval, completion: @escaping () -> Void) {
         guard let runner else { completion(); return }
+        let known = handsOverTabs
         // 오래 걸릴 수 있어 상태 읽기(queue)를 막지 않게 따로 돌린다
         DispatchQueue.global(qos: .userInitiated).async { [weak self, queue] in
-            for command in commands { _ = try? runner.run(command, session: session, timeout: timeout) }
+            let tabs = known ? true : (try? runner.run(["status", "--json"], session: session, timeout: 10))
+                .flatMap { AbxControl.handsOverTabs(statusJSON: $0.output) }
+            for command in commands(tabs ?? true) { _ = try? runner.run(command, session: session, timeout: timeout) }
             queue.async {
+                if tabs == true { self?.handsOverTabs = true }
                 completion()
                 self?.refresh()
             }
@@ -3233,7 +3286,7 @@ final class BrowserFeed {
     /// 시험 명령 `browser-tabs`: 브라우저마다의 탭 칩(크게 보는 브라우저가 먼저 고른 것)
     var debugTabs: String {
         queue.sync {
-            var lines = ["choice=\(Self.debug(choice)) browser=\(shownBrowser ?? "-") pinned=\(pinned ? shown.map { String($0.tab.targetId.prefix(8)) } ?? "?" : "-")"]
+            var lines = ["choice=\(Self.debug(pick.choice)) by=\(pick.by) browser=\(shownBrowser ?? "-") pinned=\(pinned ? shown.map { String($0.tab.targetId.prefix(8)) } ?? "?" : "-")"]
             for link in links where link.status.running {
                 lines.append("[\(link.id ?? "-")] \(link.name ?? "기본")")
                 lines += chips(of: link).map { c in

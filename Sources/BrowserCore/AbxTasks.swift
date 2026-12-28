@@ -3,7 +3,7 @@ import Foundation
 /// 탭 하나를 넘긴 것(abx `<stateDir>/<세션>.handoff.<targetId>.json`).
 public struct AbxHandoff: Codable, Equatable, Sendable {
     /// 예전 abx 에서 앱이 "제어 가져오기"로 브라우저 전체를 넘길 때 쓰는 말 — 에이전트가 넘긴 것과 구분한다.
-    /// 앱의 `BrowserIndicator.takeMessage` 와 같은 글이어야 한다
+    /// 남아 있는 넘김 파일도 이 글로 알아보므로 바꾸지 않는다
     public static let takeMessage = "사용자가 브라우저를 직접 조작하는 중 — 끝나면 abx resume"
 
     /// 넘긴 쪽. agent = 에이전트가 사용자에게 넘김(조작 필요), user = 사용자가 가져감(조작 중)
