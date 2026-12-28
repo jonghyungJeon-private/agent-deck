@@ -90,6 +90,7 @@ final class BrowserAutoController {
         if decision.close { act(id, open: false) }
         if decision.open { act(id, open: true) }
         if let seconds = decision.rest { rest(id, seconds) }
+        if state.badgeUntil == nil, badgeTimers[id] != nil { cancelBadgeTimer(id); onBadgeChanged?() }
         if let at = decision.recheckAt {
             let work = DispatchWorkItem { [weak self] in self?.endTimers[id] = nil; self?.checkEnding(id) }
             endTimers[id] = work

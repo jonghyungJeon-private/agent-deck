@@ -326,6 +326,7 @@ extension BrowserAutoState {
         runOpen = false
         endedAt = now
         closeAt = nil
+        badgeUntil = nil // 남은 결과가 없다
         autoClosed = context.open
         return .init(close: context.open, rest: running ? unused : nil)
     }
