@@ -359,7 +359,7 @@ final class BrowserPaneView: NSView {
             notice.widthAnchor.constraint(lessThanOrEqualToConstant: TermAppearance.scaled(460)),
         ])
         tabsAtEdge = tabScroll.leadingAnchor.constraint(equalTo: leadingAnchor)
-        tabsAfterAll = tabScroll.leadingAnchor.constraint(equalTo: allButton.trailingAnchor)
+        tabsAfterAll = tabScroll.leadingAnchor.constraint(equalTo: allButton.trailingAnchor, constant: Space.xs)
         tabsAtEdge.isActive = true
         deviceAfterDisplay = deviceButton.trailingAnchor.constraint(equalTo: displayButton.leadingAnchor, constant: -Space.xs)
         deviceAtControl = deviceButton.trailingAnchor.constraint(equalTo: controlButton.leadingAnchor, constant: -Space.sm)
@@ -758,6 +758,7 @@ final class BrowserPaneView: NSView {
         titleLabel.toolTip = title
         // 주소창은 브라우저가 떠 있으면 늘 있다(빈 탭이면 비어 있고 "주소 또는 검색어") — 편집 중이면 끝난 뒤에 보인다
         address.address = url ?? ""
+        address.isHidden = navBar.isHidden && url == nil && !address.isEditing // 이동 단추가 없으면(모두 보기·닫힌 탭) 빈 주소창도 없다
         // 제목이 없고 주소만 있으면 주소가 머리 줄의 이름이다
         address.idleColor = title == nil ? TermAppearance.textPrimary : TermAppearance.textSecondary
     }
@@ -842,6 +843,13 @@ final class BrowserPaneView: NSView {
         }
     }
 
+    private func revealShownChip() {
+        guard !tabScroll.isHidden, let i = chips.firstIndex(where: \.shown),
+              let chip = tabBar.arrangedSubviews.first(where: { $0.identifier?.rawValue == "chip" && $0.tag == i }) else { return }
+        layoutSubtreeIfNeeded()
+        chip.scrollToVisible(chip.bounds.insetBy(dx: -Space.md, dy: 0))
+    }
+
     private func showTabs(_ chips: [BrowserTabs.Chip], pinned: Bool) {
         let shown = chips.first(where: \.shown)?.targetId
         let device = chips.first(where: \.shown)?.device
@@ -855,6 +863,8 @@ final class BrowserPaneView: NSView {
             refreshHistory() // 뒤로·앞으로는 그 탭의 기록
             populatedBlank = nil
             screen.hideCursor() // 커서는 그 탭의 것
+            // 칩이 많으면 보는 탭의 칩이 가려질 수 있다(다시 짜고 배치한 뒤에)
+            DispatchQueue.main.async { [weak self] in self?.revealShownChip() }
             // 그 탭의 마지막 그림(격자에서 받던 것 등)부터 — 가만한 페이지는 새 그림이 늦다
             if !blankPage, let shown, let picture = pictures[shown] {
                 viewport = picture.viewport
@@ -905,7 +915,7 @@ final class BrowserPaneView: NSView {
                 // 묶음 사이는 조금 더 띄운다
                 if let last = tabBar.arrangedSubviews.last { tabBar.setCustomSpacing(10, after: last) }
                 group = .some(chip.group)
-                let label = NSTextField(labelWithString: chip.group ?? "내 탭")
+                let label = NSTextField(labelWithString: chip.group.map { $0 == BrowserTabs.main ? "메인" : $0 } ?? "내 탭")
                 label.font = TermAppearance.uiTextFont(TermAppearance.scaled(TypeSize.caption), weight: .semibold)
                 label.textColor = TermAppearance.textSecondary
                 tabBar.addArrangedSubview(label)
@@ -2451,6 +2461,8 @@ final class BrowserFeed {
         choice = layout.choice // 반드시 되넣는다: 옛 고름을 다시 넣으면 방금 고른 것으로 보아 쥔 화면이 바뀐다
         self.layout = layout
 
+        // 다른 알림보다 먼저: 격자인지 크게 보기인지 알아야 뒤의 카드·그림·상태를 제자리에 보인다
+        DispatchQueue.main.async { [weak self] in self?.onLayout?(layout) }
         switch layout.mode {
         case .grid:
             shown = nil
@@ -2481,7 +2493,6 @@ final class BrowserFeed {
         }
 
         writeWatches(layout)
-        DispatchQueue.main.async { [weak self] in self?.onLayout?(layout) }
         if layout.mode == .single {
             publishTabs()
             publishPage()

@@ -1422,6 +1422,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             print(model.browserWindows.targetPane?.debugOverview ?? "no browser window")
             print("browser-overview end")
             fflush(stdout)
+        case "browser-control":
+            // browser-control <take|give>: 머리 줄의 "제어 가져오기"·"에이전트에게 돌려주기"(보고 있는 탭)
+            if argument == "give" { model.browserWindows.targetPane?.giveBack() } else { model.browserWindows.targetPane?.takeControl() }
         case "browser-all":
             // "모두 보기" 단추
             model.browserWindows.targetPane?.debugShowAll()

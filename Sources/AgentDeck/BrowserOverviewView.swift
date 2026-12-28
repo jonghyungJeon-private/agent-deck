@@ -283,14 +283,17 @@ final class BrowserCardView: NSView {
     }
 
     func update(_ new: BrowserOverview.Card) {
-        if new.targetId != card.targetId { screen.hideCursor() }
+        if new.targetId != card.targetId { // 다른 탭: 앞 탭의 그림을 이 작업의 것으로 보이지 않는다
+            screen.hideCursor()
+            screen.show(nil, viewport: .zero)
+            hasPicture = false
+        }
         card = new
         nameLabel.stringValue = new.name
         detailLabel.stringValue = [new.browserName, new.title.isEmpty ? nil : new.title].compactMap { $0 }.joined(separator: " · ")
         // 상태 하나에 글자 하나: 그림을 막은 까닭은 아래 그림 자리가 말한다
         pill.content = new.switching ? .init(BrowserIndicator.switching) : .init(new.state)
         toolTip = [new.name, new.browserName.map { "브라우저: \($0)" }, new.title, "눌러서 크게 보기"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-        screen.setAgentActive(new.state == .working && new.live)
         if new.state != .working { screen.hideCursor() }
         refreshNote()
     }
@@ -306,8 +309,9 @@ final class BrowserCardView: NSView {
     private func refreshNote() {
         var text = card.notice?.explanation ?? ""
         if text.isEmpty, !hasPicture {
-            text = card.live ? "화면을 받는 중…" : card.paused ? "보이면 화면을 받습니다" : "탭이 닫혔습니다"
+            text = card.live ? "화면을 받는 중…" : card.paused ? "화면은 \(BrowserOverview.maximumLive)칸까지 함께 보입니다\n눌러서 크게 보세요" : "탭이 닫혔습니다"
         }
+        screen.setAgentActive(card.state == .working && card.live && hasPicture && card.notice == nil)
         note.stringValue = text
         note.isHidden = text.isEmpty
         noteBack.isHidden = text.isEmpty
