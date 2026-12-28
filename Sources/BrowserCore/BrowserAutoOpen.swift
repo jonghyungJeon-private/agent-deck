@@ -74,7 +74,7 @@ public struct BrowserAutoState: Equatable, Sendable {
     public var dismissedThisRun = false
     /// 이번 작업이 시작됐고 아직 "끝나면 끄기"로 정리하지 않았다
     public var runOpen = false
-    /// 이번 작업이 끝났다(모두 done 이거나 브라우저가 꺼졌다) — 다음에 일하면 새 작업이다. 잠금이 풀린 것(30초 쉼)은 끝이 아니다
+    /// 이번 작업이 끝났다(모두 done 이거나 브라우저가 꺼졌거나, 누르거나 고정해 두는 화면이면 턴이 끝난 지 60초) — 다음에 일하면 새 작업이다. 잠금이 풀린 것(30초 쉼)은 끝이 아니다
     public var runOver = false
     /// 끝나서 끈 때(ms). 새 작업이 시작되면 nil
     public var endedAt: Int64?

@@ -117,6 +117,14 @@ final class BrowserPickTests: XCTestCase {
         XCTAssertEqual(layout.mode, .grid)
         XCTAssertTrue(layout.cards.contains { $0.state == .result })
         XCTAssertEqual(screen.pick.choice, .automatic)
+        // 한참 더 일해 결과 칸이 사라져도 일하는 작업을 밀어내지 않고, 그 작업까지 멈추면 결과를 보인다
+        func later(_ seconds: Int64, usedAt: Int64) -> BrowserOverview.Layout {
+            var busy = tab(1)
+            busy.usedAt = Double(now + usedAt * 1000)
+            return screen.update([browser([busy, tab(2, "R")], dones: result)], now: now + seconds * 1000)
+        }
+        XCTAssertEqual(later(90, usedAt: 89).focus?.targetId, "T1")
+        XCTAssertEqual(later(300, usedAt: 89).focus?.targetId, "R2")
     }
 
     /// 고른 작업이 사라졌으면 고른 것이 없다. 같은 때 온 결과를 보인다

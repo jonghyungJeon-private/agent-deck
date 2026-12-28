@@ -3144,7 +3144,7 @@ final class BrowserFeed {
             requesting.insert(tab)
             update()
             abx({ [AbxControl.take(tab.targetId, tabs: $0)] }, on: link.session, timeout: 330) { [weak self] in
-                self?.queue.async { self?.requesting.remove(tab) } // 이어서 상태를 다시 읽은 뒤에
+                _ = self?.requesting.remove(tab)
                 DispatchQueue.main.async(execute: completion)
             }
         }

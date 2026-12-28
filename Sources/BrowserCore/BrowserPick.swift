@@ -16,6 +16,8 @@ public struct BrowserPick: Equatable, Sendable {
     public private(set) var by: By = .app
     /// 보일지 아직 정하지 않은 결과 탭(화면이 가려져 있으면 다시 보일 때 정한다)
     private var result: BrowserOverview.TabRef?
+    /// 다른 작업이 일하는 중이라 결과 보이기를 미뤘다
+    private var waiting = false
 
     public init() {}
 
@@ -37,7 +39,10 @@ public struct BrowserPick: Equatable, Sendable {
     }
 
     /// 에이전트가 남긴 결과 탭. 보일지는 `settle` 이 정한다
-    public mutating func offer(_ tab: BrowserOverview.TabRef) { result = tab }
+    public mutating func offer(_ tab: BrowserOverview.TabRef) {
+        result = tab
+        waiting = false
+    }
 
     /// 규칙이 돌려준 고름(고른 작업·탭이 사라졌으면 `.automatic`)
     public mutating func reflect(_ choice: BrowserOverview.Choice) {
@@ -47,11 +52,14 @@ public struct BrowserPick: Equatable, Sendable {
     }
 
     /// 결과 탭을 보일지 정한다(사라진 고름을 `reflect` 로 거둔 뒤에). 고름이 바뀌었으면 true.
-    /// 고른 것 없이 모두 보는 중이고 아직 일하는 작업이 있으면(`layout`) 그대로 둔다: 결과도 그 안에 보인다
+    /// 고른 것 없이 모두 보는 중이고 아직 일하는 작업이 있으면(`layout`) 미룬다: 결과도 그 안에 보인다. 모두 멈추면 보인다
     public mutating func settle(holding: Bool, layout: BrowserOverview.Layout? = nil) -> Bool {
         guard let tab = result else { return false }
+        if choice == .automatic, let layout, waiting || layout.mode == .grid, layout.cards.contains(where: { $0.state == .working }) {
+            waiting = true // 결과 칸이 사라져 한 화면이 된 뒤에도 일하는 작업을 밀어내지 않는다
+            return false
+        }
         result = nil
-        if choice == .automatic, let layout, layout.mode == .grid, layout.cards.contains(where: { $0.state == .working }) { return false }
         guard by == .app, !holding, choice != .tab(tab) else { return false }
         choice = .tab(tab)
         return true
