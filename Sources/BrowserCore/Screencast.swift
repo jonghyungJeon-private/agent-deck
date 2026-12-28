@@ -14,11 +14,28 @@ public struct ScreencastSettings: Equatable {
     public var quality: Int = 75
     public var maxWidth: Int = 1440
     public var maxHeight: Int = 900
+    /// 몇 프레임마다 하나를 받을지
+    public var everyNthFrame: Int = 1
     public init() {}
-    public init(quality: Int, maxWidth: Int, maxHeight: Int) {
+    public init(quality: Int, maxWidth: Int, maxHeight: Int, everyNthFrame: Int = 1) {
         self.quality = quality
         self.maxWidth = maxWidth
         self.maxHeight = maxHeight
+        self.everyNthFrame = everyNthFrame
+    }
+
+    /// "모두 보기" 칸: 작은 칸에 충분한 크기로, 덜 자주(칸이 여섯까지 함께 돈다)
+    public static let overview = ScreencastSettings(quality: 60, maxWidth: 800, maxHeight: 640, everyNthFrame: 2)
+}
+
+/// 마지막으로 잰 그럴듯한 창 테두리(`ScreencastStream.plausibleInset`). 탭마다 스트림이 따로라 브라우저의 스트림들이 함께 쓴다
+public final class WindowInset {
+    private let lock = NSLock()
+    private var value: (width: Int, height: Int)?
+    public init() {}
+    var last: (width: Int, height: Int)? {
+        get { lock.locked { value } }
+        set { lock.locked { value = newValue } }
     }
 }
 
@@ -50,7 +67,7 @@ public struct PageDialog: Equatable {
 /// 보는 탭의 대화상자(`onDialog`)와 응답하지 않는 탭(`onUnresponsive`)도 알린다.
 public final class ScreencastStream {
     private let client: CDPClient
-    private let settings: ScreencastSettings
+    private var settings: ScreencastSettings
     /// 탭에 붙은 뒤 Page.enable 을 기다리는 시간. 넘기면 그 탭은 "응답 없음"(대화상자가 떠 있는데 답할 연결이 없는 탭 등)
     private let enableTimeout: TimeInterval
     /// 이미 답을 보낸 대화상자(PageDialog.id)
@@ -87,10 +104,11 @@ public final class ScreencastStream {
     /// 탭(target)이 응답하지 않게 됐다(true)·다시 응답한다(false) — 보는 탭이거나 막 떠난 탭. 아무 스레드에서나 불린다
     public var onUnresponsive: ((String, Bool) -> Void)?
 
-    public init(client: CDPClient, settings: ScreencastSettings = ScreencastSettings(), enableTimeout: TimeInterval = 5,
-                probeInterval: TimeInterval = 3) {
+    public init(client: CDPClient, settings: ScreencastSettings = ScreencastSettings(), inset: WindowInset = WindowInset(),
+                enableTimeout: TimeInterval = 5, probeInterval: TimeInterval = 3) {
         self.client = client
         self.settings = settings
+        self.inset = inset
         self.enableTimeout = enableTimeout
         self.probeInterval = probeInterval
     }
@@ -181,7 +199,21 @@ public final class ScreencastStream {
                                               "Page.lifecycleEvent"]
 
     private var screencastParams: [String: Any] {
-        ["format": "jpeg", "quality": settings.quality, "maxWidth": settings.maxWidth, "maxHeight": settings.maxHeight, "everyNthFrame": 1]
+        let settings = lock.locked { self.settings }
+        return ["format": "jpeg", "quality": settings.quality, "maxWidth": settings.maxWidth, "maxHeight": settings.maxHeight,
+                "everyNthFrame": settings.everyNthFrame]
+    }
+
+    /// 그림 크기·화질을 바꾼다(모두 보기 ↔ 크게 보기, 선명도 설정). 다시 붙지 않고 그림만 다시 받는다 — 떠 있는 대화상자에 답할 연결이 그대로 남는다
+    public func update(settings new: ScreencastSettings) {
+        let session: String? = lock.locked {
+            guard new != settings else { return nil }
+            settings = new
+            return sessionId
+        }
+        guard let session else { return } // 아직 붙는 중이면 붙은 뒤 새 값으로 시작한다
+        client.post("Page.stopScreencast", sessionId: session)
+        client.post("Page.startScreencast", screencastParams, sessionId: session)
     }
 
     /// 붙은 연결을 이 스트림의 것으로 — 그새 다른 show·stop 이 왔으면 false
@@ -426,17 +458,14 @@ public final class ScreencastStream {
               let windowId = window["windowId"] as? Int
         else { return false }
         let measured = await evaluate("[outerWidth - innerWidth, outerHeight - innerHeight]") as? [Int]
-        let inset = lock.locked { () -> (width: Int, height: Int) in
-            if let good = Self.plausibleInset(measured) { lastInset = good }
-            return lastInset ?? (0, 0)
-        }
+        if let good = Self.plausibleInset(measured) { self.inset.last = good }
+        let inset = self.inset.last ?? (0, 0)
         let bounds: [String: Any] = ["width": Int(size.width.rounded()) + inset.width, "height": Int(size.height.rounded()) + inset.height,
                                      "windowState": "normal"]
         return (try? await client.send("Browser.setWindowBounds", ["windowId": windowId, "bounds": bounds])) != nil
     }
 
-    /// 마지막으로 잰 그럴듯한 창 테두리(`windowInset`)
-    private var lastInset: (width: Int, height: Int)?
+    private let inset: WindowInset
 
     /// 창 테두리 = 창 크기 − 페이지 크기. 기기(폰·창 크기)를 흉내 내는 탭에서는 페이지 크기가 흉내 낸 크기라 이 차이가 음수이거나
     /// 터무니없이 크다 — 그 값을 더해 맞추면 맞출 때마다 창이 줄어 Chrome 의 가장 작은 창(500×143)까지 가고, 그렇게 작은 창의
@@ -463,7 +492,7 @@ public final class ScreencastStream {
               let width = bounds["width"] as? Int, let height = bounds["height"] as? Int,
               Self.tooSmallToShow(width: width, height: height)
         else { return false }
-        let inset: (width: Int, height: Int) = lock.locked { lastInset } ?? (0, 0)
+        let inset = self.inset.last ?? (0, 0)
         let grown: [String: Any] = ["width": 1280 + inset.width, "height": 800 + inset.height, "windowState": "normal"]
         return (try? await client.send("Browser.setWindowBounds", ["windowId": windowId, "bounds": grown])) != nil
     }
@@ -550,6 +579,11 @@ extension ScreencastStream {
         if shown { onDialog?(dialog) }
         return true
     }
+}
+
+extension BrowserOverview.Browser {
+    /// 아직 유효한 넘김(닫힌 탭이 남긴 파일은 뺀 것) — 🌐·알림이 합쳐 보인다
+    public var openHandoffs: [AbxHandoff] { liveHandoffs }
 }
 
 extension NSLock {

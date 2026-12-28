@@ -120,15 +120,15 @@ final class TermModel: ObservableObject {
     @Published var daemonFootprint: UInt64 = 0
     @Published var appFootprint: UInt64 = 0
     @Published var lastError: String?
-    /// 브라우저가 떠 있는(또는 넘김이 남은) 화면의 abx 상태 — 화면 칩·spaces 목록·알림
-    @Published private(set) var browserStates: [String: AbxStatus] = [:]
+    /// 브라우저가 떠 있거나 넘김·done 이 남은 화면의 모든 브라우저(기본 먼저) — 🌐·spaces 목록·알림
+    @Published private(set) var paneBrowsers: [String: [BrowserOverview.Browser]] = [:]
     let browserStore = BrowserStatusStore()
     let browserWindows = BrowserWindows()
     /// 에이전트가 브라우저를 쓰면 작은 창 자동으로 열고, 결과 없이 끝나면 닫는다(세션마다 상태, ToolWindowsController 가 화면 쪽을 단다)
     let browserAuto = BrowserAutoController()
-    /// 이미 알린 브라우저 넘김(화면 → 넘김 글)
+    /// 이미 알린 브라우저 넘김(알림 묶음 이름 `BrowserRequest.notificationId` → 넘김 글)
     private var browserNotified: [String: String] = [:]
-    /// 쉬게 하는 중인 화면(abx rest 가 도는 동안 다시 부르지 않게)
+    /// 쉬게 하는 중인 abx 세션 이름(abx rest 가 도는 동안 다시 부르지 않게)
     private var browserResting: Set<String> = []
     private var browserPrimed = false
     /// Claude Code hook 연결 상태(세션 짝짓기·이름·되살리기·상태 표시의 바탕)
@@ -494,16 +494,22 @@ final class TermModel: ObservableObject {
             self?.host?.refreshTitles()
         }
         notifier.onOpen = { [weak self] pane in
-            // 브라우저 넘김 알림("browser:<화면>")은 그 화면의 브라우저 창으로
-            if pane.hasPrefix("browser:") { self?.openBrowser(owner: String(pane.dropFirst("browser:".count))) }
+            // 브라우저 넘김 알림은 그 화면의 브라우저에서 그 작업을 크게
+            if let request = BrowserRequest.parse(notificationId: pane) { self?.openBrowser(owner: request.pane, choice: request.choice) }
             else { self?.focus(pane: pane) }
         }
         browserStore.panes = { [weak self] in
             (self?.rows ?? []).filter { !$0.dormant }.map(\.id)
         }
         browserStore.onChange = { [weak self] states in self?.browserChanged(states) }
-        browserStore.onDone = { [weak self] dones in self?.browserAuto.doneChanged(dones) }
         browserAuto.discovered = { [weak self] in self?.browserStore.snapshotHadPanes ?? false }
+        browserAuto.sessionResting = { [weak self] id in
+            switch self?.realRows.first(where: { $0.id == id })?.status {
+            case .done, .idle: return true
+            default: return false
+            }
+        }
+        browserAuto.rest = { [weak self] id, seconds in self?.restEnded(id, unusedFor: seconds) }
         browserStore.start()
         // 쓰지 않는 브라우저 쉬게 하기(설정 → 브라우저): 1분마다 본다(시험: AGENTDECK_IDLE_REST_SECONDS 면 그 시간·5초마다)
         Timer.scheduledTimer(withTimeInterval: Self.idleRestOverride == nil ? 60 : 5, repeats: true) { [weak self] _ in self?.restIdleBrowsers() }
@@ -871,7 +877,9 @@ final class TermModel: ObservableObject {
 
     /// newRows = 진짜 줄(알림·배지·되살리기 정보), displayRows = 보이는 줄(시험용 덧씌움이 없으면 같다)
     private func show(_ newRows: [PaneRow], display displayRows: [PaneRow], _ newGroups: [FolderGroup], daemonPid: Int32, instance: String?) {
+        let statusChanged = realRows.map(\.status) != newRows.map(\.status) || realRows.map(\.id) != newRows.map(\.id)
         realRows = newRows
+        if statusChanged { browserAuto.sessionsChanged() } // 턴이 끝났거나 다시 시작했다(끝나면 끄기)
         restarter.update(newRows)
         if displayRows != rows {
             rows = displayRows
@@ -939,7 +947,7 @@ final class TermModel: ObservableObject {
         let newlyDormant = next.dormant != workspace.dormant
         if changed || first { setWorkspace(next, render: true) }
         applyCollapsePolicy()
-        if requested.activate {
+        if requested.activate, !AgentDeckEnv.isOn("NO_ACTIVATE") {
             NSApp.activate(ignoringOtherApps: true)
             (NSApp.windows.first { $0.canBecomeMain && $0.isVisible } ?? NSApp.windows.first)?.makeKeyAndOrderFront(nil)
         }
@@ -1017,7 +1025,7 @@ final class TermModel: ObservableObject {
     private func updateDockBadge() {
         // 터미널이 기다리는 화면과 브라우저가 기다리는 화면을 합쳐 한 번씩만 센다
         let waiting = Set(realRows.filter { !$0.dormant && $0.status.needsAttention }.map(\.id))
-            .union(browserStates.compactMap { BrowserIndicator($0.value)?.needsAttention == true ? $0.key : nil })
+            .union(paneBrowsers.compactMap { BrowserIndicator($0.value)?.needsAttention == true ? $0.key : nil })
         let count = waiting.count
         let label = count > 0 ? "\(count)" : nil
         if NSApp.dockTile.badgeLabel != label {
@@ -1295,44 +1303,50 @@ final class TermModel: ObservableObject {
 
     /// 화면(에이전트 세션)의 브라우저 창을 연다(이미 열려 있으면 앞으로). 없으면 지금 화면.
     /// 브라우저는 그 화면의 claude·codex 가 `abx` 를 쓸 때 뜬다(BrowserBinding) — 창은 보기만 한다.
-    func openBrowser(owner: String? = nil) {
+    /// `choice`: 크게 볼 작업·탭(넘김 알림을 눌렀을 때)
+    func openBrowser(owner: String? = nil, choice: BrowserOverview.Choice? = nil) {
         guard let owner = owner ?? focusedSessionId, !LocalPane.isLocal(owner) else {
             NSSound.beep()
             return
         }
         browserWindows.open(owner: owner, title: row(owner)?.title)
+        if let choice { browserWindows.pane(owner).choose(choice) }
     }
 
-    /// 화면의 브라우저 상태(칩·목록)
+    /// 화면의 브라우저 상태(🌐·목록): 모든 브라우저를 합친 것
     func browserIndicator(_ id: String) -> BrowserIndicator? {
-        browserStates[id].flatMap(BrowserIndicator.init)
+        paneBrowsers[id].flatMap { BrowserIndicator($0) }
     }
 
-    private func browserChanged(_ states: [String: AbxStatus]) {
-        browserStates = states
-        browserAuto.statusChanged(states) // 에이전트 작업의 시작·끝(작은 창 자동 열기 — 🌐 버튼을 고치기 전에)
+    private func browserChanged(_ panes: [String: [BrowserOverview.Browser]]) {
+        paneBrowsers = panes
+        browserAuto.browsersChanged(panes) // 에이전트 작업의 시작·끝(작은 창 자동 열기 — 🌐 버튼을 고치기 전에)
         browserWindows.onDockOwnerOrState?()
         browserWindows.retitle { [weak self] owner in self?.row(owner)?.title }
         host?.refreshTitles()
         updateDockBadge()
         // 에이전트가 넘긴 것만 알린다(내가 가져온 것은 아님). 앱을 켠 첫 상태는 기억만.
-        for (id, status) in states {
-            guard case .waiting(let message) = BrowserIndicator(status) else {
-                // 넘김이 풀렸다(돌려줌·사용자가 받음): 알림 센터에서도 뺀다
-                if browserNotified.removeValue(forKey: id) != nil { notifier.clear(paneId: "browser:" + id) }
-                continue
-            }
-            guard browserNotified[id] != message else { continue }
-            browserNotified[id] = message
-            // 그 브라우저 창을 보고 있으면 알리지 않는다
-            if browserPrimed, !browserWindows.isWatching(id) {
-                notifier.post(title: "브라우저 · \(row(id)?.title ?? "")", body: message.isEmpty ? "에이전트가 브라우저 조작을 넘겼습니다" : message,
-                              paneId: "browser:" + id, key: message)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        var waiting: Set<String> = []
+        for (id, browsers) in panes {
+            for request in BrowserRequest.all(browsers, now: now) {
+                let key = request.notificationId(pane: id)
+                waiting.insert(key)
+                guard browserNotified[key] != request.message else { continue }
+                browserNotified[key] = request.message
+                // 그 화면(모두 보기나 그 탭)을 보고 있으면 알리지 않는다
+                if browserPrimed, !(browserWindows.isWatching(id) && browserWindows.pane(id).shows(request)) {
+                    let title = "내 조작 필요 · \(request.place) · \(row(id)?.title ?? "")"
+                    if AgentDeckEnv.isOn("DEBUG") { print("notify-browser \(title) key=\(key)"); fflush(stdout) }
+                    notifier.post(title: title, body: request.message.isEmpty ? "에이전트가 브라우저 조작을 넘겼습니다" : request.message,
+                                  paneId: key, key: request.message)
+                }
             }
         }
-        for id in browserNotified.keys where states[id] == nil {
-            browserNotified[id] = nil
-            notifier.clear(paneId: "browser:" + id)
+        // 넘김이 풀렸다(돌려줌·사용자가 받음·탭이나 브라우저가 없어짐): 알림 센터에서도 뺀다
+        for key in browserNotified.keys where !waiting.contains(key) {
+            browserNotified[key] = nil
+            notifier.clear(paneId: key)
         }
         browserPrimed = true
     }
@@ -1346,38 +1360,40 @@ final class TermModel: ObservableObject {
         let reader = AbxStateReader()
         let now = Date()
         // 꺼진(dormant) 화면도 본다: 셸이 사라져도 abx 엔진·브라우저는 따로 떠 있을 수 있다(가장 오래 안 쓴 브라우저)
-        var candidates = browserStates
-        for row in rows where row.dormant && candidates[row.id] == nil {
-            let status = reader.status(abxSession(row.id))
-            if status.running { candidates[row.id] = status }
-        }
-        for (id, status) in candidates where !browserResting.contains(id) {
-            let session = abxSession(id)
-            guard BrowserViewOptions.shouldRest(status, lastUsed: reader.lastUsed(session), now: now, limit: limit,
-                                                shown: browserWindows.isShown(id)) else { continue }
-            browserResting.insert(id)
-            if Self.idleRestOverride != nil {
-                print("browser-rest \(id.prefix(4)) unused=\(Int(now.timeIntervalSince(reader.lastUsed(session) ?? now)))s shown=\(browserWindows.isShown(id)) t=\(Int(now.timeIntervalSince1970))")
-                fflush(stdout)
-            }
-            let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                // abx 가 writer 자리를 잡은 뒤 다시 잰다: 그사이 AI 가 쓰기 시작했으면(사용 기록·입력 잠금) 끄지 않는다
-                if let runner = AbxRunner.locate(bundleHelpers: helpers) {
-                    _ = try? runner.run(["rest", "--if-unused-for", String(Int(limit))], session: session, timeout: 60)
+        for id in Set(paneBrowsers.keys).union(rows.filter(\.dormant).map(\.id)) {
+            let shown = browserWindows.isShown(id)
+            // 추가 브라우저도 저마다: 하나가 쓰이는 중이어도 안 쓰는 것은 쉬게 한다
+            for session in reader.sessions(.pane(id)) where !browserResting.contains(session.name) {
+                guard BrowserViewOptions.shouldRest(reader.status(session), lastUsed: reader.lastUsed(session), now: now, limit: limit, shown: shown)
+                else { continue }
+                if Self.idleRestOverride != nil {
+                    print("browser-rest \(id.prefix(4)) \(session.name) unused=\(Int(now.timeIntervalSince(reader.lastUsed(session) ?? now)))s shown=\(shown) t=\(Int(now.timeIntervalSince1970))")
+                    fflush(stdout)
                 }
-                DispatchQueue.main.async {
-                    self?.browserResting.remove(id)
-                    self?.browserStore.refreshSoon()
-                }
+                rest(session, unusedFor: Int(limit))
             }
         }
     }
 
-    private func abxSession(_ id: String) -> AbxSession {
-        let env = BrowserBinding.environment(pane: id, browser: nil)
-        return AbxSession(name: env["ABX_SESSION"]!, socketDir: env["ABX_SOCKET_DIR"]!,
-                          stateDir: env["ABX_STATE_DIR"]!, profileDir: env["ABX_PROFILE_DIR"]!)
+    /// 작업이 끝난 화면의 켜진 브라우저를 모두 끈다(끝나면 끄기 — 로그인·프로필은 남는다)
+    private func restEnded(_ id: String, unusedFor seconds: Int) {
+        let reader = AbxStateReader()
+        for session in reader.sessions(.pane(id)) where reader.status(session).running { rest(session, unusedFor: seconds) }
+    }
+
+    /// 브라우저 하나를 쉬게 한다. abx 가 writer 자리를 잡은 뒤 다시 잰다: 그사이 AI 가 쓰기 시작했으면(사용 기록·입력 잠금) 끄지 않는다
+    private func rest(_ session: AbxSession, unusedFor seconds: Int) {
+        guard browserResting.insert(session.name).inserted else { return }
+        let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            if let runner = AbxRunner.locate(bundleHelpers: helpers) {
+                _ = try? runner.run(["rest", "--if-unused-for", String(seconds)], session: session, timeout: 60)
+            }
+            DispatchQueue.main.async {
+                self?.browserResting.remove(session.name)
+                self?.browserStore.refreshSoon()
+            }
+        }
     }
 
     /// 화면이 없어지면 그 브라우저도 끈다(프로필은 남긴다 — 같은 화면을 되살리면 로그인 그대로). 창·알림도 정리.
@@ -1385,17 +1401,22 @@ final class TermModel: ObservableObject {
     private func stopBrowser(of id: String) {
         browserWindows.close(owner: id)
         browserAuto.forget(id)
-        notifier.clear(paneId: "browser:" + id)
-        browserNotified[id] = nil
-        let session = abxSession(id)
-        let socket = (session.socketDir as NSString).appendingPathComponent(session.name + ".sock")
-        // 쉬는 브라우저(꺼져 있음)도 남긴 탭 기록을 지운다 — 같은 화면을 되살렸을 때 옛 탭이 다시 열리지 않게
-        let rested = (session.stateDir as NSString).appendingPathComponent(session.name + ".rest.json")
-        guard FileManager.default.fileExists(atPath: socket) || FileManager.default.fileExists(atPath: rested) else { return }
+        for key in browserNotified.keys where key.hasPrefix("browser:" + id + "|") {
+            browserNotified[key] = nil
+            notifier.clear(paneId: key)
+        }
+        // 추가 브라우저도 함께(목록·프로필은 남는다)
+        let sessions = AbxStateReader().sessions(.pane(id)).reversed().filter { session in
+            let socket = (session.socketDir as NSString).appendingPathComponent(session.name + ".sock")
+            // 쉬는 브라우저(꺼져 있음)도 남긴 탭 기록을 지운다 — 같은 화면을 되살렸을 때 옛 탭이 다시 열리지 않게
+            let rested = (session.stateDir as NSString).appendingPathComponent(session.name + ".rest.json")
+            return FileManager.default.fileExists(atPath: socket) || FileManager.default.fileExists(atPath: rested)
+        }
+        guard !sessions.isEmpty else { return }
         let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
         DispatchQueue.global(qos: .utility).async {
             guard let runner = AbxRunner.locate(bundleHelpers: helpers) else { return }
-            _ = try? runner.run(["down"], session: session, timeout: 15)
+            for session in sessions { _ = try? runner.run(["down"], session: session, timeout: 15) }
         }
     }
 

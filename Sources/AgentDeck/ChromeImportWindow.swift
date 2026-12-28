@@ -169,7 +169,8 @@ final class ChromeImportModel: ObservableObject {
     private static func injectIntoPanes(live: [[String: Any]], offline: [[String: Any]], helpers: URL) async -> (live: Int, offline: Int, missed: Int) {
         let fm = FileManager.default
         let profiles = BrowserBinding.templateDir().deletingLastPathComponent()
-        let names = ((try? fm.contentsOfDirectory(atPath: profiles.path)) ?? []).filter { $0.hasPrefix("ad-") }.sorted()
+        let names = ((try? fm.contentsOfDirectory(atPath: profiles.path)) ?? [])
+            .filter { $0.hasPrefix("ad-") && !BrowserBinding.isExtraBrowserProfile($0) }.sorted() // 로그인을 나눈 추가 브라우저에는 넣지 않는다
         let runner = AbxRunner.locate(bundleHelpers: helpers)
         let socketDir = BrowserBinding.socketDir().path, stateDir = BrowserBinding.stateDir().path
         var counts = (live: 0, offline: 0, missed: 0)

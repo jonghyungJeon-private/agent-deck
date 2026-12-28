@@ -145,7 +145,25 @@ final class AbxMultitaskTests: XCTestCase {
         XCTAssertEqual(found[0].name, "n-b2")
         XCTAssertEqual(found[0].logins, "copied")
         XCTAssertEqual(found[0].session, AbxSession(name: "x2-deec1f2d9f", socketDir: session.socketDir,
-                                                    stateDir: session.stateDir, profileDir: session.profileDir + "-b2"))
+                                                    stateDir: session.stateDir, profileDir: session.profileDir + "-b2",
+                                                    extra: .init(id: "b2", baseName: session.name, baseProfileDir: session.profileDir)))
+    }
+
+    /// 추가 브라우저에 명령할 때: 환경은 기본 브라우저의 것 그대로 두고 ABX_USE_BROWSER 만 더한다(추가 브라우저의 세션 이름을 주면 abx 가 거절한다).
+    /// 파일 읽기만 추가 브라우저의 세션 이름으로 한다
+    func testExtraBrowserCommandsRunInTheDefaultBrowsersEnvironment() throws {
+        try write("browsers.json", #"{"v":1,"next":3,"browsers":[{"id":"b2","name":"n","session":"x2-deec1f2d9f","profileDir":"\#(session.profileDir)-b2"}]}"#)
+        let extra = try XCTUnwrap(reader.browsers(session).first).session
+        XCTAssertEqual(extra.name, "x2-deec1f2d9f")
+        XCTAssertEqual(extra.environment, session.environment.merging(["ABX_USE_BROWSER": "b2"]) { $1 })
+        XCTAssertNil(session.environment["ABX_USE_BROWSER"])
+        // 앱이 물려받은 값이 기본 브라우저의 명령을 다른 브라우저로 보내지 않는다
+        let inherited = ["PATH": "/bin", "ABX_USE_BROWSER": "b9", "ABX_SESSION": "other"]
+        XCTAssertEqual(AbxRunner.environment(inherited: inherited, session: session, extra: [:]),
+                       session.environment.merging(["PATH": "/bin"]) { $1 })
+        XCTAssertEqual(AbxRunner.environment(inherited: inherited, session: extra, extra: ["ABX_X": "1"]),
+                       extra.environment.merging(["PATH": "/bin", "ABX_X": "1"]) { $1 })
+        XCTAssertEqual(AbxRunner.environment(inherited: inherited, session: nil, extra: [:]), inherited)
     }
 
     func testExtraBrowserSessionName() {

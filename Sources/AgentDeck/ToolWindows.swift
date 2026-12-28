@@ -776,10 +776,10 @@ final class ToolWindowsController: NSObject {
             }
         }
         save()
-        // 사람이 작은 창을 열거나 닫음(자동 열기·닫기는 제외): 자동 열기 기록에 알린다 — 닫으면 같은 작업에서는 다시 열지 않는다
-        if !autoChanging, old.browserFloat.session == next.browserFloat.session, old.browserFloat.shown != next.browserFloat.shown,
+        // 사람이 작은 창(이나 도크)을 열거나 닫음(자동 열기·닫기는 제외): 자동 열기 기록에 알린다 — 닫으면 같은 작업에서는 다시 열지 않는다
+        if !autoChanging, old.browserFloat.session == next.browserFloat.session, old.isBrowserShown != next.isBrowserShown,
            let owner = model.browserWindows.dock.owner {
-            model.browserAuto.userToggled(owner, open: next.browserFloat.shown)
+            model.browserAuto.userToggled(owner, open: next.isBrowserShown)
         }
     }
 
@@ -790,11 +790,53 @@ final class ToolWindowsController: NSObject {
         auto.setting = { BrowserAutoOpenSetting.shared.enabled }
         // 세션 창 안 작은 창으로 보는 세션만(별도 창이 기본이므로 처음엔 🌐 로 한 번 세션 안으로 열어 본 세션부터)
         auto.floatPresentation = { [weak self] id in self?.model.browserWindows.display(id).placement == .dock }
-        auto.panelOpen = { [weak self] id in self?.layout.browserFloat.isOpen(session: BrowserBinding.sessionName(pane: id)) ?? false }
-        auto.setPanel = { [weak self] id, open in self?.autoSetBrowserFloat(pane: id, open: open) }
-        auto.showTab = { [weak self] id, tab in self?.model.browserWindows.pane(id).showTab(tab) }
+        auto.panelOpen = { [weak self] id in
+            guard let self else { return false }
+            return self.layout.browserFloat.isOpen(session: BrowserBinding.sessionName(pane: id)) || self.dockOpen(id)
+                || self.model.browserWindows.windowOpen(id)
+        }
+        auto.setPanel = { [weak self] id, open in self?.autoSetBrowser(pane: id, open: open) }
+        auto.showTab = { [weak self] id, tab in self?.model.browserWindows.pane(id).showResult(tab) }
+        auto.runStarted = { [weak self] id in self?.model.browserWindows.existingPane(id)?.runStarted() }
+        auto.pinned = { [weak self] id in self?.model.browserWindows.existingPane(id)?.pinnedByUser ?? false }
+        auto.dialogs = { [weak self] id in self?.model.browserWindows.existingPane(id)?.dialogs ?? [:] }
+        model.browserWindows.onPaneDialogs = { [weak self] in self?.model.browserAuto.sessionsChanged() }
+        model.browserWindows.onWindowToggled = { [weak self] id, open in self?.model.browserAuto.userToggled(id, open: open) }
+        model.browserWindows.endedOff = { [weak self] id in self?.model.browserAuto.endedOff(id) ?? false }
         auto.onBadgeChanged = { [weak self] in self?.refreshBrowserButton() }
         model.browserWindows.onPaneInteraction = { [weak self] id in self?.model.browserAuto.userInteracted(id) }
+    }
+
+    /// 옆 도크(작은 창 아님)에 그 세션의 브라우저가 열려 있나
+    private func dockOpen(_ id: String) -> Bool {
+        layout.isBrowserShown && !layout.browserFloat.shown && model.browserWindows.dock.owner == id
+    }
+
+    /// 끝나서 저절로 숨긴 옆 도크(다음 작업 때 작은 창이 아니라 도크로 돌아온다)
+    private var autoHiddenDocks: Set<String> = []
+
+    /// 그 세션의 브라우저 화면(작은 창·도크·별도 창)을 자동으로 열거나 닫는다. 여는 곳은 그 세션이 보던 곳
+    private func autoSetBrowser(pane id: String, open: Bool) {
+        let windows = model.browserWindows
+        if open {
+            if windows.display(id).placement == .window { windows.autoSetWindow(id, open: true) }
+            else if autoHiddenDocks.remove(id) != nil, windows.dock.owner == id { autoSetDock(shown: true) }
+            else { autoSetBrowserFloat(pane: id, open: true) }
+        } else {
+            windows.autoSetWindow(id, open: false)
+            if dockOpen(id) {
+                autoHiddenDocks.insert(id)
+                autoSetDock(shown: false)
+            } else {
+                autoSetBrowserFloat(pane: id, open: false)
+            }
+        }
+    }
+
+    private func autoSetDock(shown: Bool) {
+        autoChanging = true
+        defer { autoChanging = false }
+        if shown { reveal(.browser) } else { move(.browser, to: .hidden) }
     }
 
     /// 그 세션의 브라우저 작은 창을 자동으로 열거나 닫는다. 키보드는 가져가지 않는다(🌐 버튼·⌘⇧B 와 달리 포커스를 옮기지 않음).
@@ -876,7 +918,7 @@ final class ToolWindowsController: NSObject {
 
     private func refreshBrowserButton() {
         let owner = model.browserWindows.dock.owner
-        browserButton.indicator = owner.flatMap { model.browserStates[$0] }.flatMap(BrowserIndicator.init)
+        browserButton.indicator = owner.flatMap { model.browserIndicator($0) }
         #if DEBUG
         if let debugPill {
             browserButton.indicator = debugPill.indicator

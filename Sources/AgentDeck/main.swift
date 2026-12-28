@@ -23,7 +23,8 @@ TermAppearance.registerBundledFonts()
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+// 시험용(AGENTDECK_NO_ACTIVATE=1): Dock·⌘Tab 에 나오지 않는 앱으로 띄워 창을 열어도 사용 중인 앱의 포커스를 뺏지 않는다
+app.setActivationPolicy(AgentDeckEnv.isOn("NO_ACTIVATE") ? .accessory : .regular)
 app.run()
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
@@ -1417,6 +1418,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             print(model.browserWindows.targetPane?.debugTabs ?? "no browser window")
             print("browser-tabs end")
             fflush(stdout)
+        case "browser-overview":
+            // 브라우저 칸의 방식(모두 보기·크게 보기)·고른 것·칸(작업)마다 상태·브라우저마다 스트림과 watch 파일
+            print(model.browserWindows.targetPane?.debugOverview ?? "no browser window")
+            print("browser-overview end")
+            fflush(stdout)
+        case "browser-control":
+            // browser-control <take|give>: 머리 줄의 "제어 가져오기"·"에이전트에게 돌려주기"(보고 있는 탭)
+            if argument == "give" { model.browserWindows.targetPane?.giveBack() } else { model.browserWindows.targetPane?.takeControl() }
+        case "browser-all":
+            // "모두 보기" 단추
+            model.browserWindows.targetPane?.debugShowAll()
+        case "browser-task":
+            // browser-task <작업 이름|main|s1>: 그 칸을 누른 것과 같게(크게 보기)
+            print("browser-task \(model.browserWindows.targetPane?.debugPickTask(argument) == true ? "ok" : "not found")")
+            fflush(stdout)
         case "browser-snap":
             // browser-snap <경로.png>: 맨 앞 브라우저 창 그림(탭 칩 줄·화면·AI 커서 확인용). 층까지 그린다
             // (cacheDisplay 는 직접 둔 층 — 화면 그림·커서 — 을 빼먹는다)
@@ -1465,11 +1481,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             fflush(stdout)
         case "browsers":
             // 브라우저: 화면마다 칩 상태, 열린 창마다 주인·창 보임·스트림·받은 프레임 수·제어·페이지 크기
-            for (id, status) in model.browserStates.sorted(by: { $0.key < $1.key }) {
-                print("browser-state \(id.prefix(4)) \(BrowserIndicator(status).map { "\($0)" } ?? "-") badge=\(model.browserAuto.badge(id) ? "결과 있음" : "-")")
+            let browsers = model.paneBrowsers.sorted { $0.key < $1.key }
+            for (id, list) in browsers where BrowserIndicator(list) != nil {
+                print("browser-state \(id.prefix(4)) \(BrowserIndicator(list).map { "\($0)" } ?? "-") badge=\(model.browserAuto.badge(id) ? "결과 있음" : "-")")
+                for browser in list { // 브라우저마다: 기본(-)·추가(b2…)
+                    let status = browser.status
+                    let tasks = status.tasks(at: Int64(Date().timeIntervalSince1970 * 1000)).map { "\($0.key):\($0.name)\($0.working ? "*" : "")" }
+                    print("browser-one \(id.prefix(4)) \(browser.id ?? "-") name=\(browser.name ?? "-") running=\(status.running) control=\(status.control.rawValue) "
+                        + "tabs=\(status.tabs.count) handoffs=\(browser.openHandoffs.count) dones=\(browser.dones.keys.sorted().joined(separator: ",")) tasks=[\(tasks.joined(separator: ", "))]")
+                }
             }
             // 상태가 없는 화면(에이전트가 끝낸 뒤 떠 있는 브라우저 없음)의 "결과 있음"도
-            for (id, state) in model.browserAuto.states.sorted(by: { $0.key < $1.key }) where model.browserStates[id] == nil && model.browserAuto.badge(id) {
+            for (id, state) in model.browserAuto.states.sorted(by: { $0.key < $1.key }) where BrowserIndicator(model.paneBrowsers[id] ?? []) == nil && model.browserAuto.badge(id) {
                 print("browser-state \(id.prefix(4)) - badge=결과 있음 doneAt=\(state.lastDoneAt.map(String.init) ?? "-")")
             }
             for controller in model.browserWindows.visible {
